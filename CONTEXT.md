@@ -6,7 +6,7 @@ Phần k3s + ARC nằm ở nhánh `v2` (`docs/proxmox-k3s-arc-guide.md`).
 **Quy ước:** ✅ = đã kiểm chứng (ghi ngày + bằng chứng) · ⚠️ = chưa kiểm chứng / cần kiểm tra lại.
 Không ghi điều chưa kiểm chứng như sự thật. Khi đổi code/config, cập nhật file này trong cùng commit.
 
-Cập nhật lần cuối: 2026-10-23 ~18:10 (sau lượt timer 18:00).
+Cập nhật lần cuối: 2026-10-25 (giảm cấu hình runner mặc định xuống 2 core / 8 GiB / 20G — chưa áp dụng trên host).
 
 ---
 
@@ -30,8 +30,9 @@ Cập nhật lần cuối: 2026-10-23 ~18:10 (sau lượt timer 18:00).
 | Số runner (trước đó) | ✅ 31 LXC, VMID 101–131, tất cả `running` + `online`, disk 13–38% (`lxc-runner status` 2026-10-23 ~16:40) → 32 sau test clone (xem dưới) |
 | `MAX_RUNNERS` trên host | ✅ 50 (dòng `Runners: 31 / max 50`) |
 | `DRY_RUN` trên host | ✅ `0` — timer **chạy thật** (dọn / rebuild / xóa LXC tắt) (`grep` config, 2026-10-23 ~17:50) |
-| `FILL_TO_MAX` trên host | ✅ `1`, `MAX_CLONES_PER_RUN=2`, `MAX_RUNNERS=50` (`grep` config, 2026-10-23 ~17:55). ✅ chạy thật lúc 18:00: clone 133, 134, cả hai online, lượt mất ~5,7 phút (journal). ⚠️ chưa kiểm tra storage `local-lvm2` đủ cho tới 50 × 25G và tải CPU |
+| `FILL_TO_MAX` trên host | ✅ `1`, `MAX_CLONES_PER_RUN=2`, `MAX_RUNNERS=50` (`grep` config, 2026-10-23 ~17:55). ✅ chạy thật lúc 18:00: clone 133, 134, cả hai online, lượt mất ~5,7 phút (journal). ⚠️ chưa kiểm tra storage `local-lvm2` đủ cho tới 50 × 25G (sau khi chuyển sang 20G: 50 × 20G = 1000G) và tải CPU |
 | `SOURCE_CONTAINER_ID` (template) | ✅ `100` (2026-10-23 ~17:35, `grep` config + `pct list`) |
+| Cấu hình runner mới (2026-10-25) | Mặc định trong repo đổi thành **2 core / 8192 MiB / 20G** (swap giữ 4096). ⚠️ **chưa áp dụng trên host**: `/etc/lxc-runner/lxc-runner.env` là conffile (nâng cấp gói không ghi đè) và template 100 vẫn 25G → các bước ở mục 9 |
 | Template 100 | ✅ build lại bằng 0.0.4, `github-runner-100-20261023`, 3 core / 16384 MiB / 25G `local-lvm2` (`pct config 100`). ✅ Docker `active` + `hello-world` chạy; Chrome 156.0.8078.47, Edge 156.0.4314.42, Firefox 158.0.1, Node v24.22.1, Playwright 1.64.1, AWS CLI 2.38.5; tarball runner 2.338.0; chưa có `.runner` (kiểm tra bằng `pct exec 100`, 2026-10-23 ~17:40). Lần build trước bằng 0.0.3 lỗi ở bước Docker (✅ `Unit docker.service not found`); nguyên nhân nghi do `DRY_RUN` lọt vào container (mục 8) — ⚠️ chưa chạy lệnh xác nhận |
 | Clone từ template 100 | ✅ 2026-10-23 17:34–17:40 (output lệnh): `recycle` ép ngưỡng trên LXC 128 → drain, dọn, clone **132** (`github-runner-132-20261023`), chờ online OK, xóa 128 — ~3 phút, copy ~6,1 GB/clone. Sau đó `lxc-runner clone 1` tạo lại **128** (`github-runner-128-20261023`, VMID dùng lại) |
 | Runner sau test | ✅ 32 (theo output): 30 runner `MAY` (101–127, 129–131) + 2 runner từ template 100 (128, 132). ✅ `github-runner-128-20261023` và `github-runner-132-20261023` **Idle** trên GitHub, group `VN-Team`, labels `self-hosted, X64, Linux, vn-gaqc-docker, test-setup` (ảnh chụp trang Runners của org, 2026-10-23 ~17:45). ⚠️ chưa xác nhận runner cũ `github-runner-128-20261023MAY` đã biến mất khỏi danh sách |
@@ -77,8 +78,8 @@ Nhánh: `master` = LXC (file này) · `v2` = k3s + ARC. Commit `7d59d3b v-optimi
 
 | Thông số | Giá trị mặc định (config) |
 |---|---|
-| CPU / RAM / swap | `PCT_CORES=3`, `PCT_MEMORY=16384` MiB, `PCT_SWAP=4096` MiB (trước 2026-10-23: 5 / 32768 / 32768) |
-| Disk | `PCTSIZE=25G` trên `PCT_STORAGE=local-lvm2` (trước: 50G) |
+| CPU / RAM / swap | `PCT_CORES=2`, `PCT_MEMORY=8192` MiB, `PCT_SWAP=4096` MiB (2026-10-23 → 10-25: 3 / 16384 / 4096; trước 2026-10-23: 5 / 32768 / 32768) |
+| Disk | `PCTSIZE=20G` trên `PCT_STORAGE=local-lvm2` (2026-10-23 → 10-25: 25G; trước: 50G) |
 | Mạng | `PCT_BRIDGE=vmbr1`, DHCP, firewall=1 |
 | Chế độ | **privileged** (`-unprivileged 0`), `nesting=1,keyctl=1`, `lxc.cgroup2.devices.allow: a`, `lxc.cap.drop:` rỗng, TUN `/dev/net/tun` (cho Docker + OpenVPN) |
 | Root | mật khẩu **khóa** (`passwd -l root`); vào shell bằng `pct enter <id>` |
@@ -87,6 +88,7 @@ Nhánh: `master` = LXC (file này) · `v2` = k3s + ARC. Commit `7d59d3b v-optimi
 
 `clone.sh` (`lxc-runner clone N`): dừng template (nếu đang chạy) → `pct clone --full` → hostname `github-runner-<id>-<YYYYMMDD>` → áp `PCT_CORES/MEMORY/SWAP` nếu đặt → start → chờ DNS `api.github.com` (≤60s) → reset machine-id, khóa root → lấy registration token → `config.sh --unattended --replace` (labels `RUNNER_LABELS`, group `RUNNER_GROUP`) → service + `onboot=1` → start lại template nếu lúc đầu đang chạy → in `NEW_PCTID=<id>`.
 
+- **Disk của clone = disk của template** (`pct clone --full` copy nguyên rootfs; `clone.sh` không resize). `PCTSIZE` chỉ có tác dụng khi build template. LVM không thu nhỏ được rootfs → muốn runner nhỏ hơn phải build lại template. CPU/RAM/swap thì `clone.sh` áp lại theo config ở mỗi clone.
 - **Tên runner trên GitHub = hostname LXC.** Recycle dựa vào điều này để map LXC ↔ runner.
 - `--replace`: VMID vừa xóa có thể được dùng lại ngay → cùng tên trong ngày; `--replace` thay bản đăng ký cũ thay vì lỗi.
 - Labels mặc định `vn-gaqc-docker,test-setup` — ⚠️ trùng tên scale set ARC (mục 9).
@@ -113,7 +115,7 @@ Nhánh: `master` = LXC (file này) · `v2` = k3s + ARC. Commit `7d59d3b v-optimi
 |---|---|
 | GitHub auth | **App** (khuyên dùng, từ bản kế tiếp sau 0.0.4): `GITHUB_APP_ID`, `GITHUB_APP_INSTALLATION_ID`, `GITHUB_APP_PRIVATE_KEY_FILE=/etc/lxc-runner/github-app.pem` — đặt `GITHUB_APP_ID` thì dùng App. **PAT** (dự phòng): `GITHUB_TOKEN` (classic, `admin:org`) |
 | GitHub | `ORGNAME=Gravity-Global`, `RUNNER_GROUP=VN-Team`, `RUNNER_LABELS=vn-gaqc-docker,test-setup`, `GITHUB_RUNNER_URL` (v2.338.0) |
-| Template | `SOURCE_CONTAINER_ID=100`, `TEMPL_URL`, `PCTSIZE=25G`, `PCT_CORES=3`, `PCT_MEMORY=16384`, `PCT_SWAP=4096`, `PCT_STORAGE=local-lvm2`, `PCT_BRIDGE=vmbr1` |
+| Template | `SOURCE_CONTAINER_ID=100`, `TEMPL_URL`, `PCTSIZE=20G`, `PCT_CORES=2`, `PCT_MEMORY=8192`, `PCT_SWAP=4096`, `PCT_STORAGE=local-lvm2`, `PCT_BRIDGE=vmbr1` |
 | Recycle | `DRY_RUN=1`, `DISK_THRESHOLD=90`, `CLEANUP=1`, `CLEAN_TARGET=80`, `MAX_REBUILDS_PER_RUN=1`, `MAX_RUNNERS=` (rỗng = không giới hạn), `FILL_TO_MAX=0`, `MAX_CLONES_PER_RUN=2`, `SKIP_TAG=lxc-runner-skip`, `REBUILD_HOURS=` (vd `1-6`), `LXC_IDS=` (vd `101,102`), `LXC_NAME_PATTERN=^github-runner-`, `STORAGE_MARGIN_GB=10` |
 | Thông báo | `SLACK_WEBHOOK_URL`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` (rỗng = chỉ log) |
 
@@ -172,6 +174,13 @@ Chạy thử một vòng đầy đủ trên 1 runner rảnh:
 - Container privileged + AppArmor tắt (cần cho Docker/TUN trong LXC) — chấp nhận, chưa chuyển unprivileged.
 
 ## 9. Việc còn mở / rủi ro
+
+- ⏳ **Áp dụng cấu hình 2 core / 8 GiB / 20G lên host** (quyết định 2026-10-25, chưa làm):
+  1. Sửa `/etc/lxc-runner/lxc-runner.env`: `PCTSIZE=20G`, `PCT_CORES=2`, `PCT_MEMORY=8192` (từ đây mọi clone mới nhận CPU/RAM mới, nhưng disk vẫn 25G theo template).
+  2. Runner đang có — CPU/RAM đổi được ngay, không cần tắt: `for id in $(pct list | awk '$NF ~ /^github-runner-/ && $1!=100 {print $1}'); do pct set $id --cores 2 --memory 8192; done`. Job đang chạy có thể bị OOM nếu đang dùng >8 GiB.
+  3. Disk 20G: `tmux new -s tpl; lxc-runner template` → ghi ID in ra (`TEMPLATE_PCTID=<id>`) vào `SOURCE_CONTAINER_ID` → kiểm tra `pct config <id>` có `size=20G` → xóa template 100 cũ khi chắc chắn. Runner 25G cũ chỉ được thay khi recycle rebuild (đầy disk / tắt) hoặc xóa tay + `lxc-runner clone N`.
+  4. Ghi lại kết quả (✅ + bằng chứng) vào mục 2.
+  - ⚠️ Chưa đo: 8 GiB có đủ cho job browser/Playwright + Docker không; 20G với `DISK_THRESHOLD=90` → dọn khi ≥18G dùng, template đã chiếm ~6,1 GB.
 
 - ⏳ **Chuyển đổi 30 runner `MAY` (đang tắt)** — timer tự làm, chậm (~1/lượt). Tăng tốc, chọn một:
   - sửa env `MAX_REBUILDS_PER_RUN=5` (xóa + thay 5/lượt), xong đặt lại `1`;
@@ -236,3 +245,4 @@ tmux new -s tpl; lxc-runner template          # build template
 - LXC đang tắt → xóa + clone thay (với 4 điều kiện an toàn ở mục 7).
 - `--replace` khi đăng ký để xử lý VMID dùng lại.
 - 0.0.4: chặn env host lọt vào container.
+- 2026-10-25: giảm tài nguyên runner mặc định → 2 core / 8 GiB / 20G (swap giữ 4 GiB).
