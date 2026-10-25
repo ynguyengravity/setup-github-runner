@@ -6,7 +6,7 @@ Phần k3s + ARC nằm ở nhánh `v2` (`docs/proxmox-k3s-arc-guide.md`).
 **Quy ước:** ✅ = đã kiểm chứng (ghi ngày + bằng chứng) · ⚠️ = chưa kiểm chứng / cần kiểm tra lại.
 Không ghi điều chưa kiểm chứng như sự thật. Khi đổi code/config, cập nhật file này trong cùng commit.
 
-Cập nhật lần cuối: 2026-10-25 (giảm cấu hình runner mặc định xuống 2 core / 8 GiB / 20G — chưa áp dụng trên host).
+Cập nhật lần cuối: 2026-10-25 ~11:40 (host 0.0.5 + GitHub App; đang build lại template 2 core / 8 GiB / 20G).
 
 ---
 
@@ -23,7 +23,8 @@ Cập nhật lần cuối: 2026-10-25 (giảm cấu hình runner mặc định x
 
 | Hạng mục | Trạng thái |
 |---|---|
-| Gói trên host | ✅ `lxc-runner-tools 0.0.4` đã cài (2026-10-23 ~17:00, output `apt install` + `lxc-runner version`) |
+| Gói trên host | ✅ `lxc-runner-tools 0.0.5` (output `rebuild-template.sh` bước 2, 2026-10-25 11:34) |
+| Auth GitHub trên host | ✅ **GitHub App** `gravityactionvn` (ID 1192728, Installation 63354448), key `/etc/lxc-runner/github-app.pem`: `require_token` → `mode=APP token=ghs_…` (2026-10-25 ~11:40). ⚠️ chưa ghi fingerprint key LXC; ⚠️ PAT cũ chưa thu hồi |
 | Timer recycle | ✅ bật, chạy mỗi 15 phút (`systemctl list-timers` 2026-10-23 16:47: last 16:45, next 17:00) |
 | **Số runner (mới nhất)** | ✅ **34** sau lượt timer 18:00 (journal `Xong: … added 2 … còn 34 runner`, 18:06:22): **đang chạy** 128, 132, 133, 134 (từ template 100) · **đang tắt** 30 runner `MAY` (101–127, 129–131) — user tự shutdown ~17:55 (`lxc-runner status`: `stopped`/`offline`; 102 GitHub vẫn báo `busy`) |
 | Chuyển đổi runner cũ → mới | ⏳ đang chạy tự động: lượt 18:00 đã ghi 30 LXC tắt vào `stopped.list`. Từ lượt 18:15, mỗi lượt **xóa + clone thay 1** runner cũ (`MAX_REBUILDS_PER_RUN=1`) và **fill +2** (`MAX_CLONES_PER_RUN=2`) tới 50. Ước tính: tổng 50 lúc ~19:45, xóa hết runner cũ ~01:30–02:00 ngày 24/10. 102 bị bỏ qua tới khi GitHub hết `busy`. Tăng tốc: mục 9 |
@@ -33,7 +34,8 @@ Cập nhật lần cuối: 2026-10-25 (giảm cấu hình runner mặc định x
 | `FILL_TO_MAX` trên host | ✅ `1`, `MAX_CLONES_PER_RUN=2`, `MAX_RUNNERS=50` (`grep` config, 2026-10-23 ~17:55). ✅ chạy thật lúc 18:00: clone 133, 134, cả hai online, lượt mất ~5,7 phút (journal). ⚠️ chưa kiểm tra storage `local-lvm2` đủ cho tới 50 × 25G (sau khi chuyển sang 20G: 50 × 20G = 1000G) và tải CPU |
 | `SOURCE_CONTAINER_ID` (template) | ✅ `100` (2026-10-23 ~17:35, `grep` config + `pct list`) |
 | Cấu hình runner mới (2026-10-25) | Mặc định trong repo đổi thành **2 core / 8192 MiB / 20G** (swap giữ 4096). ⚠️ **chưa áp dụng trên host**: `/etc/lxc-runner/lxc-runner.env` là conffile (nâng cấp gói không ghi đè) và template 100 vẫn 25G → các bước ở mục 9 |
-| Template 100 | ✅ build lại bằng 0.0.4, `github-runner-100-20261023`, 3 core / 16384 MiB / 25G `local-lvm2` (`pct config 100`). ✅ Docker `active` + `hello-world` chạy; Chrome 156.0.8078.47, Edge 156.0.4314.42, Firefox 158.0.1, Node v24.22.1, Playwright 1.64.1, AWS CLI 2.38.5; tarball runner 2.338.0; chưa có `.runner` (kiểm tra bằng `pct exec 100`, 2026-10-23 ~17:40). Lần build trước bằng 0.0.3 lỗi ở bước Docker (✅ `Unit docker.service not found`); nguyên nhân nghi do `DRY_RUN` lọt vào container (mục 8) — ⚠️ chưa chạy lệnh xác nhận |
+| Template (2026-10-25) | ⏳ template 100 cũ (3 core/16 GiB/25G) **đã xóa** (`pct status 100` → does not exist). Đang build lại bằng `scripts/rebuild-template.sh` (bắt đầu 11:34, 2 core / 8192 MiB / 20G, timer recycle **tắt** tới khi script xong bước 7). Lần chạy 11:30 lỗi ở `pct start` (`failed to connect to monitor socket`); `/dev/net/tun` và config bình thường → nghi lỗi thoáng qua; đã thêm retry `pct start` ×3 vào `master.sh`/`clone.sh` (⚠️ chưa release) |
+| Template 100 (2026-10-23, đã xóa) | ✅ build lại bằng 0.0.4, `github-runner-100-20261023`, 3 core / 16384 MiB / 25G `local-lvm2` (`pct config 100`). ✅ Docker `active` + `hello-world` chạy; Chrome 156.0.8078.47, Edge 156.0.4314.42, Firefox 158.0.1, Node v24.22.1, Playwright 1.64.1, AWS CLI 2.38.5; tarball runner 2.338.0; chưa có `.runner` (kiểm tra bằng `pct exec 100`, 2026-10-23 ~17:40). Lần build trước bằng 0.0.3 lỗi ở bước Docker (✅ `Unit docker.service not found`); nguyên nhân nghi do `DRY_RUN` lọt vào container (mục 8) — ⚠️ chưa chạy lệnh xác nhận |
 | Clone từ template 100 | ✅ 2026-10-23 17:34–17:40 (output lệnh): `recycle` ép ngưỡng trên LXC 128 → drain, dọn, clone **132** (`github-runner-132-20261023`), chờ online OK, xóa 128 — ~3 phút, copy ~6,1 GB/clone. Sau đó `lxc-runner clone 1` tạo lại **128** (`github-runner-128-20261023`, VMID dùng lại) |
 | Runner sau test | ✅ 32 (theo output): 30 runner `MAY` (101–127, 129–131) + 2 runner từ template 100 (128, 132). ✅ `github-runner-128-20261023` và `github-runner-132-20261023` **Idle** trên GitHub, group `VN-Team`, labels `self-hosted, X64, Linux, vn-gaqc-docker, test-setup` (ảnh chụp trang Runners của org, 2026-10-23 ~17:45). ⚠️ chưa xác nhận runner cũ `github-runner-128-20261023MAY` đã biến mất khỏi danh sách |
 | Nguồn gốc 30 runner `MAY` | ⚠️ tên dạng `github-runner-1xx-20261023MAY` — hậu tố `MAY` **không** do script trong repo tạo; cấu hình chưa kiểm tra. Đang bị thay dần (dòng "Chuyển đổi") |
@@ -162,7 +164,7 @@ Chạy thử một vòng đầy đủ trên 1 runner rảnh:
 
 ## 8. Bảo mật
 
-**Auth GitHub bằng App** (code đã có trên `master`, ⚠️ chưa release/chưa chạy trên host):
+**Auth GitHub bằng App** (từ 0.0.5; ✅ đang dùng trên host từ 2026-10-25):
 - Host ký JWT RS256 bằng `openssl` (sống 10 phút) → `POST /app/installations/{id}/access_tokens` → installation token (1 giờ, cache tới phút 50) → dùng thay PAT cho mọi API runner và truyền cho `clone.sh` làm `GITHUB_TOKEN`. Đã test bằng key giả: JWT verify OK, 1 lần đổi token/lượt, PAT fallback chạy.
 - App dùng lại theo nhánh `v2` (`docs/github-app.md`): `gravityactionvn`, ID `1192728`, Installation `63354448`, đã có `Self-hosted runners` = Read and write (✅ theo doc v2, 2026-10-22). Tạo **private key riêng cho LXC** (thêm key không vô hiệu key của ARC), ghi fingerprint vào doc v2 mục Lịch sử.
 - Cần đồng hồ host đúng (JWT): `timedatectl`, `chronyc tracking`.
