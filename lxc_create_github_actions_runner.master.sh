@@ -97,7 +97,18 @@ echo "lxc.cgroup2.devices.allow: c 10:200 rwm" >> $CONTAINER_CONFIG
 echo "lxc.mount.entry: /dev/net/tun dev/net/tun none bind,create=file" >> $CONTAINER_CONFIG
 
 log "-- Starting container"
-pct start $PCTID
+# pct start đôi khi lỗi thoáng qua khi host bận ("failed to connect to monitor socket")
+for attempt in 1 2 3; do
+    pct start $PCTID && break
+    sleep 5
+    pct status $PCTID | grep -q running && break
+    if [ "$attempt" -eq 3 ]; then
+        log "ERROR: Không start được container $PCTID — xem: pct start $PCTID --debug"
+        exit 1
+    fi
+    log "-- pct start lỗi, thử lại sau 10s ($attempt/3)"
+    sleep 10
+done
 
 # Wait for network/DNS (DHCP) instead of a fixed sleep
 log "-- Waiting for container network"

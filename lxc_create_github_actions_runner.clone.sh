@@ -116,7 +116,18 @@ pct set $NEW_PCTID --hostname github-runner-${NEW_PCTID}-${CURRENT_DATE}
 
 # Start the new container
 log "-- Starting new container ${NEW_PCTID}"
-pct start $NEW_PCTID
+# pct start đôi khi lỗi thoáng qua khi host bận ("failed to connect to monitor socket")
+for attempt in 1 2 3; do
+    pct start $NEW_PCTID && break
+    sleep 5
+    pct status $NEW_PCTID | grep -q running && break
+    if [ "$attempt" -eq 3 ]; then
+        log "ERROR: Không start được container $NEW_PCTID — xem: pct start $NEW_PCTID --debug"
+        exit 1
+    fi
+    log "-- pct start lỗi, thử lại sau 10s ($attempt/3)"
+    sleep 10
+done
 
 # Wait for network/DNS (DHCP) instead of a fixed sleep
 log "-- Waiting for container network"
