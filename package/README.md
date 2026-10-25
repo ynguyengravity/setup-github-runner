@@ -9,7 +9,9 @@ VER=1.0.0
 curl -fLO https://github.com/ynguyengravity/setup-github-runner/releases/download/v${VER}/lxc-runner-tools_${VER}_all.deb
 apt install ./lxc-runner-tools_${VER}_all.deb
 
-nano /etc/lxc-runner/lxc-runner.env      # GITHUB_TOKEN, SOURCE_CONTAINER_ID...
+nano /etc/lxc-runner/github-app.pem      # private key GitHub App (dán cả dòng BEGIN/END)
+chmod 600 /etc/lxc-runner/github-app.pem
+nano /etc/lxc-runner/lxc-runner.env      # GITHUB_APP_ID, GITHUB_APP_INSTALLATION_ID (hoặc GITHUB_TOKEN), SOURCE_CONTAINER_ID...
 lxc-runner status
 lxc-runner recycle --dry-run
 ```

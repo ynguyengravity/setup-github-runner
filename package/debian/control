@@ -3,7 +3,7 @@ Version: @VERSION@
 Section: admin
 Priority: optional
 Architecture: all
-Depends: bash, curl, jq, util-linux, pve-container
+Depends: bash, curl, jq, openssl, util-linux, pve-container
 Maintainer: y.nguyen <y.nguyen@gravityglobal.com>
 Homepage: https://github.com/ynguyengravity/setup-github-runner
 Description: GitHub Actions runner LXC management for Proxmox

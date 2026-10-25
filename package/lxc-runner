@@ -51,7 +51,9 @@ cmd_clone() {
     lock_or_wait
     for ((i = 1; i <= n; i++)); do
         log "== Clone runner $i/$n"
-        "$LXC_RUNNER_LIB/clone.sh" < /dev/null
+        # Làm mới mỗi lần: clone N runner có thể chạy lâu hơn hạn installation token
+        gh_auth_refresh || { err "Không lấy được token GitHub"; exit 1; }
+        GITHUB_TOKEN="$GH_AUTH_TOKEN" "$LXC_RUNNER_LIB/clone.sh" < /dev/null
     done
 }
 
@@ -59,7 +61,7 @@ cmd_status() {
     require_root
     load_config
     local runners='[]'
-    if [ -n "${GITHUB_TOKEN:-}" ]; then
+    if [ -n "${GITHUB_APP_ID:-}${GITHUB_TOKEN:-}" ] && gh_auth_refresh; then
         runners=$(gh_list_runners) || { warn "Không đọc được runner từ GitHub"; runners='[]'; }
     fi
 
@@ -84,7 +86,7 @@ cmd_status() {
 case "${1:-help}" in
     template) shift; cmd_template "$@" ;;
     clone)    shift; cmd_clone "$@" ;;
-    recycle)  shift; require_root; load_config; require_token; exec "$LXC_RUNNER_LIB/recycle.sh" "$@" ;;
+    recycle)  shift; require_root; exec "$LXC_RUNNER_LIB/recycle.sh" "$@" ;;
     status)   shift; cmd_status "$@" ;;
     version|--version|-v) echo "$VERSION" ;;
     help|--help|-h) usage ;;

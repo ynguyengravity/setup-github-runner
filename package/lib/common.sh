@@ -43,9 +43,24 @@ require_root() {
     fi
 }
 
+# Auth: GitHub App khi GITHUB_APP_ID được đặt, ngược lại PAT (GITHUB_TOKEN).
+# Kiểm tra cấu hình và lấy token ngay để lỗi hiện sớm.
 require_token() {
-    if [ -z "${GITHUB_TOKEN:-}" ]; then
-        err "GITHUB_TOKEN chưa được đặt trong $LXC_RUNNER_CONFIG"
+    if [ -n "${GITHUB_APP_ID:-}" ]; then
+        if [ -z "${GITHUB_APP_INSTALLATION_ID:-}" ]; then
+            err "GITHUB_APP_INSTALLATION_ID chưa được đặt trong $LXC_RUNNER_CONFIG"
+            exit 1
+        fi
+        if [ ! -r "${GITHUB_APP_PRIVATE_KEY_FILE:-}" ]; then
+            err "Không đọc được private key GITHUB_APP_PRIVATE_KEY_FILE='${GITHUB_APP_PRIVATE_KEY_FILE:-}'"
+            exit 1
+        fi
+    elif [ -z "${GITHUB_TOKEN:-}" ]; then
+        err "Chưa cấu hình auth GitHub: đặt GITHUB_APP_* (khuyên dùng) hoặc GITHUB_TOKEN trong $LXC_RUNNER_CONFIG"
+        exit 1
+    fi
+    if ! gh_auth_refresh; then
+        err "Không lấy được token GitHub — kiểm tra cấu hình auth"
         exit 1
     fi
 }
@@ -68,14 +83,60 @@ notify() {
     fi
 }
 
+# ── GitHub auth ────────────────────────────────────────────────────────────
+
+GH_AUTH_TOKEN=""   # token dùng cho API (PAT hoặc installation token của App); không export
+GH_AUTH_EXP=0      # epoch: làm mới installation token sau thời điểm này
+
+_b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
+
+# JWT RS256 của App (sống 10 phút, lùi iat 60s phòng lệch giờ)
+gh_app_jwt() {
+    local now header payload sig
+    now=$(date +%s)
+    header=$(printf '{"alg":"RS256","typ":"JWT"}' | _b64url)
+    payload=$(printf '{"iat":%d,"exp":%d,"iss":%d}' $((now - 60)) $((now + 540)) "$GITHUB_APP_ID" | _b64url)
+    sig=$(printf '%s.%s' "$header" "$payload" |
+        openssl dgst -sha256 -sign "$GITHUB_APP_PRIVATE_KEY_FILE" -binary | _b64url) || return 1
+    [ -n "$sig" ] || return 1
+    printf '%s.%s.%s' "$header" "$payload" "$sig"
+}
+
+# Đặt GH_AUTH_TOKEN. App: đổi JWT lấy installation token (sống 1 giờ), dùng lại tới
+# phút thứ 50. Gọi ở shell chính để các subshell $(...) thừa hưởng token đã cache.
+gh_auth_refresh() {
+    local jwt resp
+    if [ -z "${GITHUB_APP_ID:-}" ]; then
+        GH_AUTH_TOKEN="${GITHUB_TOKEN:-}"
+        [ -n "$GH_AUTH_TOKEN" ]
+        return
+    fi
+    if [ -n "$GH_AUTH_TOKEN" ] && [ "$(date +%s)" -lt "$GH_AUTH_EXP" ]; then
+        return 0
+    fi
+    jwt=$(gh_app_jwt) || { err "Không ký được JWT — kiểm tra private key"; return 1; }
+    resp=$(curl -fsS -m 30 -X POST \
+        -H "Accept: application/vnd.github+json" \
+        -H "Authorization: Bearer ${jwt}" \
+        -H "X-GitHub-Api-Version: 2022-11-28" \
+        "https://api.github.com/app/installations/${GITHUB_APP_INSTALLATION_ID}/access_tokens") || {
+        err "Đổi JWT lấy installation token thất bại (sai App ID / Installation ID / key, hoặc đồng hồ host lệch)"
+        return 1
+    }
+    GH_AUTH_TOKEN=$(jq -r '.token // empty' <<< "$resp")
+    [ -n "$GH_AUTH_TOKEN" ] || { err "GitHub không trả installation token"; return 1; }
+    GH_AUTH_EXP=$(( $(date +%s) + 50 * 60 ))
+}
+
 # ── GitHub API ─────────────────────────────────────────────────────────────
 
 # gh_api METHOD PATH [JSON_BODY] → prints response body, non-zero on HTTP error
 gh_api() {
     local method="$1" path="$2" body="${3:-}"
+    gh_auth_refresh || return 1
     local args=(-fsS -m 30 -X "$method"
         -H "Accept: application/vnd.github+json"
-        -H "Authorization: Bearer ${GITHUB_TOKEN}"
+        -H "Authorization: Bearer ${GH_AUTH_TOKEN}"
         -H "X-GitHub-Api-Version: 2022-11-28")
     [ -n "$body" ] && args+=(-H "Content-Type: application/json" -d "$body")
     curl "${args[@]}" "https://api.github.com${path}"

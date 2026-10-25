@@ -21,7 +21,7 @@ LXC_RUNNER_LIB="${LXC_RUNNER_LIB:-/usr/lib/lxc-runner}"
 source "$LXC_RUNNER_LIB/common.sh"
 load_config
 # Secrets stay shell-local so pct exec (which keeps the host env) never passes them into
-# containers; clone_new hands GITHUB_TOKEN to clone.sh explicitly
+# containers; clone_new hands the current token to clone.sh explicitly
 export -n GITHUB_TOKEN SLACK_WEBHOOK_URL TELEGRAM_BOT_TOKEN TELEGRAM_CHAT_ID
 
 DRY_RUN="${DRY_RUN:-0}"
@@ -136,8 +136,9 @@ cleanup_ct() {
 clone_new() {
     local logf rc
     NEW_ID=""
+    gh_auth_refresh || return 1
     logf=$(mktemp)
-    GITHUB_TOKEN="$GITHUB_TOKEN" "$LXC_RUNNER_LIB/clone.sh" < /dev/null 2>&1 | tee "$logf" >&2
+    GITHUB_TOKEN="$GH_AUTH_TOKEN" "$LXC_RUNNER_LIB/clone.sh" < /dev/null 2>&1 | tee "$logf" >&2
     rc=${PIPESTATUS[0]}
     NEW_ID=$(sed -n 's/^NEW_PCTID=\([0-9]*\)$/\1/p' "$logf" | tail -n1)
     rm -f "$logf"
@@ -475,6 +476,8 @@ fi
 # Read the list on fd 3: pct exec inside the loop would otherwise consume stdin
 # Empty lock → "-": consecutive tabs would collapse into one field in `read`
 while IFS=$'\t' read -r vmid name status lock disk maxdisk <&3; do
+    # Keep the cached token fresh in this shell; $(...) subshells inherit it
+    gh_auth_refresh || warn "Làm mới token GitHub thất bại"
     process_ct "$vmid" "$name" "$status" "$lock" "$disk" "$maxdisk"
 done 3< <(jq -r '.[] | [.vmid, .name, .status, (if .lock == "" then "-" else .lock end),
                         (.disk | floor), (.maxdisk | floor)] | @tsv' <<< "$CTS")

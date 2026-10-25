@@ -111,7 +111,8 @@ Nhánh: `master` = LXC (file này) · `v2` = k3s + ARC. Commit `7d59d3b v-optimi
 
 | Nhóm | Key (mặc định) |
 |---|---|
-| GitHub | `GITHUB_TOKEN` (PAT classic, `admin:org`), `ORGNAME=Gravity-Global`, `RUNNER_GROUP=VN-Team`, `RUNNER_LABELS=vn-gaqc-docker,test-setup`, `GITHUB_RUNNER_URL` (v2.338.0) |
+| GitHub auth | **App** (khuyên dùng, từ bản kế tiếp sau 0.0.4): `GITHUB_APP_ID`, `GITHUB_APP_INSTALLATION_ID`, `GITHUB_APP_PRIVATE_KEY_FILE=/etc/lxc-runner/github-app.pem` — đặt `GITHUB_APP_ID` thì dùng App. **PAT** (dự phòng): `GITHUB_TOKEN` (classic, `admin:org`) |
+| GitHub | `ORGNAME=Gravity-Global`, `RUNNER_GROUP=VN-Team`, `RUNNER_LABELS=vn-gaqc-docker,test-setup`, `GITHUB_RUNNER_URL` (v2.338.0) |
 | Template | `SOURCE_CONTAINER_ID=100`, `TEMPL_URL`, `PCTSIZE=25G`, `PCT_CORES=3`, `PCT_MEMORY=16384`, `PCT_SWAP=4096`, `PCT_STORAGE=local-lvm2`, `PCT_BRIDGE=vmbr1` |
 | Recycle | `DRY_RUN=1`, `DISK_THRESHOLD=90`, `CLEANUP=1`, `CLEAN_TARGET=80`, `MAX_REBUILDS_PER_RUN=1`, `MAX_RUNNERS=` (rỗng = không giới hạn), `FILL_TO_MAX=0`, `MAX_CLONES_PER_RUN=2`, `SKIP_TAG=lxc-runner-skip`, `REBUILD_HOURS=` (vd `1-6`), `LXC_IDS=` (vd `101,102`), `LXC_NAME_PATTERN=^github-runner-`, `STORAGE_MARGIN_GB=10` |
 | Thông báo | `SLACK_WEBHOOK_URL`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` (rỗng = chỉ log) |
@@ -158,6 +159,12 @@ Chạy thử một vòng đầy đủ trên 1 runner rảnh:
 `DRY_RUN=0 DISK_THRESHOLD=1 CLEAN_TARGET=1 LXC_IDS=<id> lxc-runner recycle`
 
 ## 8. Bảo mật
+
+**Auth GitHub bằng App** (code đã có trên `master`, ⚠️ chưa release/chưa chạy trên host):
+- Host ký JWT RS256 bằng `openssl` (sống 10 phút) → `POST /app/installations/{id}/access_tokens` → installation token (1 giờ, cache tới phút 50) → dùng thay PAT cho mọi API runner và truyền cho `clone.sh` làm `GITHUB_TOKEN`. Đã test bằng key giả: JWT verify OK, 1 lần đổi token/lượt, PAT fallback chạy.
+- App dùng lại theo nhánh `v2` (`docs/github-app.md`): `gravityactionvn`, ID `1192728`, Installation `63354448`, đã có `Self-hosted runners` = Read and write (✅ theo doc v2, 2026-10-22). Tạo **private key riêng cho LXC** (thêm key không vô hiệu key của ARC), ghi fingerprint vào doc v2 mục Lịch sử.
+- Cần đồng hồ host đúng (JWT): `timedatectl`, `chronyc tracking`.
+- ⚠️ **Rủi ro**: `gravityactionvn` có quyền rộng (code, workflows, secrets… trên mọi repo). Runner LXC là **privileged** (`cgroup2.devices.allow: a`, không drop cap) → job có thể thoát ra host và đọc key trong `/etc/lxc-runner`. PAT `admin:org` hiện tại cũng có rủi ro tương tự. Khuyên: **App riêng chỉ có `Self-hosted runners`** (thông số ở `docs/github-app.md` nhánh `v2`).
 
 - `pct exec` (lxc-attach) **giữ environment của host** → biến host lọt vào lệnh chạy trong container. Từ **0.0.4**: `master.sh`, `clone.sh`, `recycle.sh` dùng `export -n` cho `GITHUB_TOKEN`, `DRY_RUN`, webhook; recycle truyền token tường minh cho `clone.sh`.
 - Sự cố đã biết: build template bằng 0.0.3 → `DRY_RUN=1` lọt vào `get.docker.com` (script này coi `DRY_RUN` khác rỗng là chạy thử) → Docker không được cài; PAT cũng nằm trong env của các script cài đặt trong template đó. ⚠️ Cân nhắc **xoay PAT** (tạo mới → sửa config → thu hồi cũ).
