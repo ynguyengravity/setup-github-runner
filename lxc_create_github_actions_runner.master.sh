@@ -27,6 +27,20 @@ log() {
   echo -e "\033[33m$text\033[0m"
 }
 
+# pct start đôi khi lỗi khi host bận ("failed to connect to monitor socket"): thử tối đa 3 lần
+start_ct() {
+    local id="$1" attempt
+    for attempt in 1 2 3; do
+        pct start "$id" && return 0
+        sleep 5
+        pct status "$id" | grep -q running && return 0
+        log "-- pct start $id lỗi, thử lại sau 10s ($attempt/3)"
+        sleep 10
+    done
+    log "ERROR: Không start được container $id — xem: journalctl -u pve-container@$id; pct start $id --debug"
+    return 1
+}
+
 log "-- Using Ubuntu 24.04 LTS (Noble Numbat) template - supported until 2029"
 log "-- Setting up runner for Organization: ${ORGNAME}"
 log "-- Using runner labels: ${RUNNER_LABELS}"
@@ -97,18 +111,7 @@ echo "lxc.cgroup2.devices.allow: c 10:200 rwm" >> $CONTAINER_CONFIG
 echo "lxc.mount.entry: /dev/net/tun dev/net/tun none bind,create=file" >> $CONTAINER_CONFIG
 
 log "-- Starting container"
-# pct start đôi khi lỗi thoáng qua khi host bận ("failed to connect to monitor socket")
-for attempt in 1 2 3; do
-    pct start $PCTID && break
-    sleep 5
-    pct status $PCTID | grep -q running && break
-    if [ "$attempt" -eq 3 ]; then
-        log "ERROR: Không start được container $PCTID — xem: pct start $PCTID --debug"
-        exit 1
-    fi
-    log "-- pct start lỗi, thử lại sau 10s ($attempt/3)"
-    sleep 10
-done
+start_ct $PCTID || exit 1
 
 # Wait for network/DNS (DHCP) instead of a fixed sleep
 log "-- Waiting for container network"
@@ -359,7 +362,10 @@ pct exec $PCTID -- bash -c "
 
 # =================================
 log "-- Restarting container"
-pct reboot $PCTID
+# reboot = stop + start; phần start có thể lỗi như trên → kiểm tra và start lại nếu cần
+pct reboot $PCTID || true
+sleep 5
+pct status $PCTID | grep -q running || start_ct $PCTID || exit 1
 
 log "-- Template ready: container ID ${PCTID}"
 log "-- Set SOURCE_CONTAINER_ID=${PCTID} before cloning runners from it"

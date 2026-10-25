@@ -43,6 +43,20 @@ log() {
   echo -e "\033[33m$text\033[0m"
 }
 
+# pct start đôi khi lỗi khi host bận ("failed to connect to monitor socket"): thử tối đa 3 lần
+start_ct() {
+    local id="$1" attempt
+    for attempt in 1 2 3; do
+        pct start "$id" && return 0
+        sleep 5
+        pct status "$id" | grep -q running && return 0
+        log "-- pct start $id lỗi, thử lại sau 10s ($attempt/3)"
+        sleep 10
+    done
+    log "ERROR: Không start được container $id — xem: journalctl -u pve-container@$id; pct start $id --debug"
+    return 1
+}
+
 sanitize_container_config() {
     local container_id="$1"
     local container_config="/etc/pve/lxc/${container_id}.conf"
@@ -116,18 +130,7 @@ pct set $NEW_PCTID --hostname github-runner-${NEW_PCTID}-${CURRENT_DATE}
 
 # Start the new container
 log "-- Starting new container ${NEW_PCTID}"
-# pct start đôi khi lỗi thoáng qua khi host bận ("failed to connect to monitor socket")
-for attempt in 1 2 3; do
-    pct start $NEW_PCTID && break
-    sleep 5
-    pct status $NEW_PCTID | grep -q running && break
-    if [ "$attempt" -eq 3 ]; then
-        log "ERROR: Không start được container $NEW_PCTID — xem: pct start $NEW_PCTID --debug"
-        exit 1
-    fi
-    log "-- pct start lỗi, thử lại sau 10s ($attempt/3)"
-    sleep 10
-done
+start_ct $NEW_PCTID || exit 1
 
 # Wait for network/DNS (DHCP) instead of a fixed sleep
 log "-- Waiting for container network"
@@ -234,7 +237,8 @@ pct set $NEW_PCTID --onboot 1
 # Restart source container only if it was running before the clone
 if [ "$SOURCE_WAS_RUNNING" = true ] && pct status $SOURCE_CONTAINER_ID | grep -q "stopped"; then
     log "-- Restarting source container ${SOURCE_CONTAINER_ID}"
-    pct start $SOURCE_CONTAINER_ID
+    # Runner mới đã đăng ký xong: lỗi start template không được làm hỏng lần clone này
+    start_ct $SOURCE_CONTAINER_ID || log "WARN: template ${SOURCE_CONTAINER_ID} chưa start lại được — clone vẫn dùng được khi template tắt"
 fi
 
 log "-- Setup completed successfully!"
