@@ -207,21 +207,19 @@ Xem trước force update: `lxc-runner recycle --dry-run --force-update` (in lý
 
 ## 9. Việc còn mở / rủi ro
 
-- ⏳ **Áp dụng cấu hình 6 core / 16 GiB / 30G × 5 runner × 30 LXC** (quyết định 2026-10-28, chưa làm). Thứ tự quan trọng: **không** bật `FORCE_UPDATE` trước khi có template mới (nếu bật sớm, mọi LXC bị coi là lỗi thời và bị rebuild từ template 20G cũ 2026-10-25, mỗi LXC 5 runner).
-  1. Commit + `git tag v0.0.7 && git push origin v0.0.7` → workflow build `.deb`.
-  2. Trên host, tắt timer rồi cài, **ghi đè config bằng bản mẫu** (bản mẫu đã điền App ID, `DRY_RUN=0`, cấu hình mới):
-     ```bash
-     systemctl stop lxc-runner-recycle.timer
-     systemctl is-active lxc-runner-recycle.service          # chờ "inactive"
-     cp -p /etc/lxc-runner/lxc-runner.env /root/lxc-runner.env.bak.$(date +%Y%m%d)
-     apt install -o Dpkg::Options::=--force-confnew ./lxc-runner-tools_0.0.7_all.deb
-     chmod 600 /etc/lxc-runner/lxc-runner.env
-     diff /root/lxc-runner.env.bak.* /etc/lxc-runner/lxc-runner.env   # chép lại giá trị riêng (webhook, LXC_IDS...) nếu có
-     ```
-     Kiểm tra `SOURCE_CONTAINER_ID` (mẫu = `100`) đúng template hiện có. Không muốn ghi đè thì cài như thường (`N`) rồi sửa tay các key: `PCTSIZE`, `PCT_CORES`, `PCT_MEMORY`, `RUNNERS_PER_CT`, `MAX_RUNNERS`, `MAX_REBUILDS_PER_RUN`, `MAX_CLONES_PER_RUN`, `FILL_TO_MAX`, `FORCE_UPDATE=0`.
-  3. Build template 6/16/30: lấy `scripts/rebuild-template.sh` mới (`curl -fLo /root/rebuild-template.sh https://raw.githubusercontent.com/ynguyengravity/setup-github-runner/master/scripts/rebuild-template.sh`), `tmux new -s tpl; bash /root/rebuild-template.sh`. Script tắt timer, cần ≥ 40G trống, build, trỏ `SOURCE_CONTAINER_ID`, clone thử 1 LXC (chờ cả 5 runner online), bật lại timer.
-  4. Xem trước: `lxc-runner recycle --dry-run --force-update`. Ổn → đặt `FORCE_UPDATE=1` trong config. Timer thay ≤ `MAX_REBUILDS_PER_RUN` LXC/lượt (tổng > 30: xóa LXC cũ rảnh; ≤ 30: rebuild), fill bù tới 30.
-  5. Xong (mọi LXC có `/etc/lxc-runner-ct.env` khớp): giữ `FORCE_UPDATE=1` để lần build template sau tự thay dần, hoặc đặt `0`. Ghi kết quả (✅ + bằng chứng) vào mục 2.
+- ⏳ **Áp dụng cấu hình 6 core / 16 GiB / 30G × 5 runner × 30 LXC** (quyết định 2026-10-28, chưa làm):
+  0. (Mac) commit, push `master`, `git tag v0.0.7 && git push origin v0.0.7` → chờ Release có `lxc-runner-tools_0.0.7_all.deb`.
+  1. Đo host + ghi trạng thái hiện tại (`lxc-runner status`, config, lệnh mục 3) → chọn `MAX_RUNNERS` khởi đầu.
+  2. Tắt timer, chờ service `inactive`.
+  3. Backup config → `apt install -o Dpkg::Options::=--force-confnew ./lxc-runner-tools_0.0.7_all.deb` → `chmod 600` → `diff` với backup.
+  4. Sửa config: `FORCE_UPDATE=0`, `MAX_RUNNERS` theo bước 1, `SOURCE_CONTAINER_ID` đúng template hiện có. **Không** `lxc-runner clone` tay lúc này (sẽ ra LXC 6/16/5 runner trên template 20G cũ).
+  5. `rebuild-template.sh` (tải bản mới từ `master`) trong `tmux` → script tự bật lại timer ở cuối. Sau đó `pct stop <template mới>; pct set <template mới> --onboot 0`.
+  6. Kiểm tra LXC clone thử: 5 runner online trên GitHub, `/etc/lxc-runner-ct.env`, `Restart=always`.
+  7. Thử workflow nặng nhất ≥ 5 job song song trên riêng LXC thử (label tạm, vd `lxc5-test`) — mục rủi ro workflow bên dưới.
+  8. `lxc-runner recycle --dry-run --force-update` → ổn thì `FORCE_UPDATE=1`.
+  9. Theo dõi journal, `status`, `uptime`/`free -g`; mỗi lượt thay ≤ `MAX_REBUILDS_PER_RUN` LXC.
+  10. Xong: xóa template cũ (đang chiếm 1 chỗ trong `MAX_RUNNERS`), ghi ✅ vào mục 2, tăng dần `MAX_RUNNERS`.
+  - **Quay lại cấu hình cũ** (giữ gói 0.0.7, dùng force update theo chiều ngược): tắt timer → config `SOURCE_CONTAINER_ID=100`, `RUNNERS_PER_CT=1`, `PCT_CORES=2`, `PCT_MEMORY=8192`, `FORCE_UPDATE=1` → bật timer. Cần giữ template 100 tới khi chắc chắn. Không hạ về 0.0.6: bản cũ không nhận ra runner `<hostname>-<i>`.
 - ⚠️ **Tài nguyên host không đủ cho 30 LXC × 6/16/30** (số đo 2026-10-22, nhánh `v2` — đo lại trước khi làm):
   - CPU: 30 × 6 = **180 vCPU** trên **32 thread** (gấp 5,6 lần), host đã bận 76–89% từ trước. Đo nhánh `v2`: job browser ~1,2 thread → host chạy nhanh được khoảng **15–25 job** cùng lúc, không phải 150.
   - RAM: 30 × 16 GiB = **480 GiB** > **376 GiB** vật lý (chưa kể VM khác). Nhiều LXC dùng hết RAM cùng lúc → OOM trên host.
