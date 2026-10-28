@@ -175,7 +175,23 @@ fi
 # Firefox (non-snap only)
 if ! command -v firefox > /dev/null || snap list | grep -q firefox; then
   echo "Installing Firefox from PPA..."
-  add-apt-repository -y ppa:mozillateam/ppa > /dev/null 2>&1
+  # Không dùng add-apt-repository: gọi Launchpad không timeout, từng treo cả build (2026-10-28).
+  # Lấy key qua đúng API nó dùng, có timeout + retry; lỗi thì dừng build thay vì treo.
+  rm -f /tmp/mozillateam.json
+  for i in 1 2 3; do
+    curl -fsS --connect-timeout 15 --max-time 60 -o /tmp/mozillateam.json \
+      "https://api.launchpad.net/devel/~mozillateam/+archive/ubuntu/ppa?ws.op=getSigningKeyData" && break
+    echo "  Launchpad lỗi, thử lại sau 10s ($i/3)..."
+    sleep 10
+  done
+  [ -s /tmp/mozillateam.json ] || { echo "❌ Không lấy được key PPA mozillateam từ Launchpad"; exit 1; }
+  python3 -c "import json,sys; sys.stdout.write(json.load(sys.stdin))" < /tmp/mozillateam.json |
+    gpg --dearmor --yes -o /usr/share/keyrings/mozillateam.gpg
+  [ -s /usr/share/keyrings/mozillateam.gpg ] || { echo "❌ Key PPA mozillateam rỗng / sai định dạng"; exit 1; }
+  rm -f /tmp/mozillateam.json
+  . /etc/os-release
+  echo "deb [signed-by=/usr/share/keyrings/mozillateam.gpg] https://ppa.launchpadcontent.net/mozillateam/ppa/ubuntu ${VERSION_CODENAME} main" \
+    > /etc/apt/sources.list.d/mozillateam-ppa.list
   echo "Package: firefox*
 Pin: release o=LP-PPA-mozillateam
 Pin-Priority: 1001" > /etc/apt/preferences.d/mozillateam-firefox
