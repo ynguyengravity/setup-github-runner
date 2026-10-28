@@ -55,6 +55,8 @@ Với mỗi container khớp `LXC_NAME_PATTERN` (trừ template `SOURCE_CONTAINE
 
 `FORCE_UPDATE=1` (hoặc `--force-update`): LXC khác template hiện tại (ghi trong `/etc/lxc-runner-ct.env` khi clone; LXC cũ không có → lỗi thời), khác `RUNNERS_PER_CT`, `PCT_CORES`, `PCT_MEMORY` lúc clone → drain → rebuild (tổng > `MAX_RUNNERS`: xóa), tối đa `MAX_REBUILDS_PER_RUN` mỗi lượt. Bật sau khi đã build template mới.
 
+LXC thiếu runner (vd 4/5 online trên GitHub so với số runner cấu hình trong LXC): lượt đầu start lại runner service, lượt sau vẫn thiếu thì thay cả LXC (`/var/lib/lxc-runner/degraded.list`). Runner clone mới có `Restart=always` nên process chết tự lên lại sau 30s.
+
 LXC cần xử lý mà đang bận: gỡ labels, giữ trạng thái drain qua các lượt (`/var/lib/lxc-runner/draining.list`, tối đa `MAX_DRAINING` LXC) tới khi hết job.
 
 Container **đang tắt**: chỉ xử lý khi tắt 2 lượt timer liên tiếp, không bị Proxmox lock, và có runner cùng tên trên GitHub (để không xóa nhầm template cũ). Khi đó gỡ đăng ký + xóa; tổng ≤ `MAX_RUNNERS` thì clone thay.

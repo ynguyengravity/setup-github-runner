@@ -241,6 +241,9 @@ for i in $(seq 1 "$RUNNERS_PER_CT"); do
         mkdir -p /etc/systemd/system/\${SVC}.d
         printf '[Service]\nEnvironment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n' \
             > /etc/systemd/system/\${SVC}.d/path.conf
+        # Unit của svc.sh không tự khởi động lại: runner chết là nằm im tới khi reboot.
+        # systemctl stop (recycle drain, svc.sh stop) vẫn dừng hẳn.
+        printf '[Service]\nRestart=always\nRestartSec=30\n' > /etc/systemd/system/\${SVC}.d/restart.conf
         systemctl daemon-reload
         systemctl restart \${SVC}
         echo '✅ Runner installed and started'

@@ -2,17 +2,20 @@
 # lxc-runner recycle: dọn hoặc rebuild runner container khi disk >= DISK_THRESHOLD,
 # chỉ khi runner đang rảnh (không có job).
 #
-# Container cần xử lý = disk >= DISK_THRESHOLD, hoặc lỗi thời khi FORCE_UPDATE=1
-# (/etc/lxc-runner-ct.env khác template / RUNNERS_PER_CT / PCT_CORES / PCT_MEMORY hiện tại).
+# Container cần xử lý = disk >= DISK_THRESHOLD, hoặc cần thay:
+#   - lỗi thời khi FORCE_UPDATE=1 (/etc/lxc-runner-ct.env khác template / RUNNERS_PER_CT /
+#     PCT_CORES / PCT_MEMORY hiện tại);
+#   - thiếu runner: số runner online trên GitHub < số runner cấu hình trong container.
+#     Lượt đầu chỉ start lại runner service; lượt sau vẫn thiếu thì thay (degraded.list).
 # Luồng cho mỗi container cần xử lý:
 #   1. bận (GitHub API / Runner.Worker) → gỡ labels, giữ drain qua các lượt (draining.list,
 #      tối đa MAX_DRAINING container) tới khi hết job
 #   2. drain: gỡ custom labels trên GitHub, chờ, kiểm tra lại, stop runner service
 #   3. số runner > MAX_RUNNERS → gỡ đăng ký + xóa container, không clone thêm
-#   4. disk đầy, không lỗi thời: dọn (docker prune, _work, apt, journal) → disk < CLEAN_TARGET
+#   4. disk đầy, không cần thay: dọn (docker prune, _work, apt, journal) → disk < CLEAN_TARGET
 #      thì trả runner về
 #   5. còn lại → clone container mới từ template, gỡ đăng ký + xóa container cũ
-#      (lỗi thời: tính chung giới hạn MAX_REBUILDS_PER_RUN, kể cả xóa ở bước 3)
+#      (cần thay: tính chung giới hạn MAX_REBUILDS_PER_RUN, kể cả xóa ở bước 3)
 #
 # Container đang tắt (2 lượt liên tiếp, không bị lock, có runner trên GitHub):
 #   gỡ đăng ký + xóa; tổng <= MAX_RUNNERS thì clone thay.
@@ -72,6 +75,10 @@ WANT_TEMPLATE=""   # FORCE_UPDATE: "<SOURCE_CONTAINER_ID>:<hostname template>", 
 STOPPED_FILE="$LXC_RUNNER_STATE/stopped.list"
 STOPPED_PREV=" $(cat "$STOPPED_FILE" 2>/dev/null | tr '\n' ' ') "
 STOPPED_NOW=""
+# Container thiếu runner online ở lượt trước / lượt này (lượt sau vẫn thiếu thì thay)
+DEGRADED_FILE="$LXC_RUNNER_STATE/degraded.list"
+DEGRADED_PREV=" $(cat "$DEGRADED_FILE" 2>/dev/null | tr '\n' ' ') "
+DEGRADED_NOW=""
 
 # ── Helpers ────────────────────────────────────────────────────────────────
 
@@ -175,11 +182,24 @@ ct_outdated() {
         esac
         got=$(sed -n "s/^${key}=//p" <<< "$marker")
         if [ "$got" != "$want" ]; then
-            echo "${key} ${got:-?} ≠ ${want:-?}"
+            echo "lỗi thời: ${key} ${got:-?} ≠ ${want:-?}"
             return 0
         fi
     done
     return 1
+}
+
+# In "<online>/<cấu hình>": runner online trên GitHub / số thư mục runner đã đăng ký trong container.
+# Đủ RUNNERS_PER_CT runner online thì không cần exec vào container.
+ct_runner_health() {
+    local vmid="$1" name="$2" online expected
+    online=$(ct_runners "$name" "$RUNNERS" | jq 'map(select(.status == "online")) | length')
+    if [ "$online" -ge "$RUNNERS_PER_CT" ]; then
+        echo "$online/$online"
+        return 0
+    fi
+    expected=$(pct exec "$vmid" -- sh -c 'ls -d /root/actions-runner*/.runner 2>/dev/null | wc -l') || return 1
+    echo "$online/$((expected))"
 }
 
 cleanup_ct() {
@@ -232,6 +252,8 @@ destroy_ct() {
             warn "  Gỡ đăng ký runner $id thất bại — runner sẽ offline, xóa tay trên GitHub"
     done
     pct stop "$vmid" > /dev/null 2>&1 || true
+    # VMID có thể được dùng lại ngay (cùng tên trong ngày): không để container mới thừa hưởng
+    DEGRADED_NOW=$(tr ' ' '\n' <<< "$DEGRADED_NOW" | grep -v "^${vmid}:" | tr '\n' ' ')
     pct destroy "$vmid" --purge
 }
 
@@ -408,7 +430,7 @@ fill_to_max() {
 
 process_ct() {
     local vmid="$1" name="$2" status="$3" lock="$4" disk="$5" maxdisk="$6"
-    local pct_used runners after rc full=0 outdated=0 why="" was_draining=0 prev
+    local pct_used runners after rc full=0 replace=0 why="" was_draining=0 prev health
 
     prev=$(awk -F'\t' -v v="$vmid" -v n="$name" '$1 == v && $2 == n {print $3; exit}' <<< "$DRAIN_PREV")
     if [ -n "$prev" ]; then
@@ -437,15 +459,28 @@ process_ct() {
     fi
     [ -n "$pct_used" ] && [ "$pct_used" -ge "$DISK_THRESHOLD" ] && full=1
     if [ "$FORCE_UPDATE" = "1" ]; then
-        why=$(ct_outdated "$vmid"); rc=$?
+        why=$(ct_replace "$vmid"); rc=$?
         if [ "$rc" -eq 0 ]; then
-            outdated=1
+            replace=1
         elif [ "$rc" -eq 2 ]; then
             warn "[$vmid] $name: không đọc được /etc/lxc-runner-ct.env — bỏ qua force update lượt này"
         fi
     fi
+    # Runner chết / mất đăng ký: Restart=always (clone ≥ 0.0.7) thường tự cứu; còn thiếu thì
+    # lượt này start lại service, lượt sau vẫn thiếu thì thay container
+    if [ "$replace" = "0" ] && health=$(ct_runner_health "$vmid" "$name") &&
+        [ "${health%/*}" -lt "${health#*/}" ]; then
+        DEGRADED_NOW+="$vmid:$name "
+        if [[ "$DEGRADED_PREV" == *" $vmid:$name "* ]]; then
+            replace=1
+            why="thiếu runner: ${health} online sau khi start lại"
+        else
+            warn "[$vmid] $name: chỉ ${health} runner online — start lại runner service, lượt sau vẫn thiếu thì thay"
+            [ "$DRY_RUN" = "1" ] || ct_runner_service start "$vmid" || warn "  Start runner service thất bại"
+        fi
+    fi
 
-    if [ "$full" = "0" ] && [ "$outdated" = "0" ]; then
+    if [ "$full" = "0" ] && [ "$replace" = "0" ]; then
         if [ "$was_draining" = "1" ]; then
             info "[$vmid] $name: disk ${pct_used:-?}% — không còn cần xử lý, trả lại labels"
             [ "$DRY_RUN" = "1" ] || undrain "$vmid"
@@ -456,9 +491,9 @@ process_ct() {
     fi
 
     if [ "$full" = "1" ]; then
-        warn "[$vmid] $name: disk ${pct_used}% >= ${DISK_THRESHOLD}%${why:+ · lỗi thời: $why}"
+        warn "[$vmid] $name: disk ${pct_used}% >= ${DISK_THRESHOLD}%${why:+ · $why}"
     else
-        warn "[$vmid] $name: lỗi thời ($why) — force update"
+        warn "[$vmid] $name: cần thay — $why"
     fi
 
     if ! ct_has_runner "$vmid"; then
@@ -473,7 +508,7 @@ process_ct() {
     if [ -n "$MAX_RUNNERS" ] && [ "$RUNNER_TOTAL" -gt "$MAX_RUNNERS" ]; then
         over_max=1
     fi
-    # Chỉ lỗi thời (disk chưa đầy): cần còn lượt rebuild và trong khung giờ, kể cả để bắt đầu drain
+    # Chỉ cần thay (disk chưa đầy): cần còn lượt rebuild và trong khung giờ, kể cả để bắt đầu drain
     local can_update=1
     if [ "$full" = "0" ] && { [ "$BUDGET_USED" -ge "$MAX_REBUILDS_PER_RUN" ] || ! in_rebuild_window; }; then
         can_update=0
@@ -503,7 +538,7 @@ process_ct() {
         elif [ "$over_max" = "1" ]; then
             info "  [DRY-RUN] ${RUNNER_TOTAL} runner > max ${MAX_RUNNERS} — sẽ drain → xóa, không clone thêm"
             [ "$full" = "0" ] && BUDGET_USED=$((BUDGET_USED + 1))
-        elif [ "$outdated" = "1" ]; then
+        elif [ "$replace" = "1" ]; then
             info "  [DRY-RUN] Sẽ drain → rebuild"
             BUDGET_USED=$((BUDGET_USED + 1))
         else
@@ -515,7 +550,7 @@ process_ct() {
     if [ "$can_update" = "0" ]; then
         # Đã drain từ trước: giữ nguyên, không để job mới vào trong lúc chờ lượt rebuild
         [ "$was_draining" = "1" ] && keep_draining "$vmid" "$name"
-        info "  Lỗi thời — chờ lượt rebuild sau (giới hạn mỗi lượt / khung giờ)"
+        info "  Cần thay — chờ lượt rebuild sau (giới hạn mỗi lượt / khung giờ)"
         return 0
     fi
 
@@ -535,7 +570,7 @@ process_ct() {
             RUNNER_TOTAL=$((RUNNER_TOTAL - 1))
             REMOVED=$((REMOVED + 1))
             [ "$full" = "0" ] && BUDGET_USED=$((BUDGET_USED + 1))
-            notify "🗑️ LXC removed | ${vmid} (${name}) | disk ${pct_used}%${why:+ | lỗi thời: $why} | còn ${RUNNER_TOTAL}/${MAX_RUNNERS} runner"
+            notify "🗑️ LXC removed | ${vmid} (${name}) | disk ${pct_used}%${why:+ | $why} | còn ${RUNNER_TOTAL}/${MAX_RUNNERS} runner"
         else
             notify "❌ LXC remove FAILED | ${vmid} (${name})"
             FAILED=$((FAILED + 1))
@@ -543,8 +578,8 @@ process_ct() {
         return 0
     fi
 
-    # Lỗi thời thì rebuild luôn, dọn cũng vô ích
-    if [ "$CLEANUP" = "1" ] && [ "$outdated" = "0" ]; then
+    # Cần thay thì rebuild luôn, dọn cũng vô ích
+    if [ "$CLEANUP" = "1" ] && [ "$replace" = "0" ]; then
         info "  Dọn container..."
         cleanup_ct "$vmid" || warn "  Dọn có lỗi"
         after=$(ct_disk_pct "$vmid")
@@ -636,6 +671,9 @@ fill_to_max
 
 # Remember containers still stopped for the next run (only when scanning all)
 [ -z "$LXC_IDS" ] && echo "$STOPPED_NOW" | tr ' ' '\n' | sed '/^$/d' > "$STOPPED_FILE"
+# Dry-run không start lại service → không ghi, để lượt chạy thật vẫn thử start trước
+[ -z "$LXC_IDS" ] && [ "$DRY_RUN" != "1" ] &&
+    echo "$DEGRADED_NOW" | tr ' ' '\n' | sed '/^$/d' > "$DEGRADED_FILE"
 # Container đang drain; chạy với LXC_IDS thì giữ dòng của container không được xét
 if [ "$DRY_RUN" != "1" ]; then
     {
