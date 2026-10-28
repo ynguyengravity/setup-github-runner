@@ -23,13 +23,15 @@ Cập nhật lần cuối: 2026-10-28 (repo: cấu hình mới 6 core / 16 GiB /
 
 | Hạng mục | Trạng thái |
 |---|---|
-| **Cấu hình mới (2026-10-28)** | Repo (chưa tag): mỗi LXC **6 core / 16384 MiB / 30G**, **`RUNNERS_PER_CT=5`** runner/LXC, **`MAX_RUNNERS=30`** LXC → 150 runner GitHub. Thêm `FORCE_UPDATE` để thay dần LXC cũ, tự xử lý LXC thiếu runner (mục 7). ✅ Kiểm tra: `bash -n`, `shellcheck -S warning` sạch; chạy `recycle`/`status`/`clone.sh` với `pct`/`pvesh`/GitHub API **giả lập** (force update, drain qua nhiều lượt, 1/5 runner offline qua 3 lượt, `pct exec` lỗi, config cũ thiếu key mới, dry-run). ⚠️ **chưa chạy trên Proxmox thật**, chưa release (`v0.0.7`), host vẫn 0.0.6 + template 2/8/20. ⚠️ **Tài nguyên host không đủ** (mục 9). Các bước áp dụng: mục 9 |
-| Gói trên host | ✅ `lxc-runner-tools 0.0.6` — `start_ct` xử lý lỗi `monitor socket` khi start lại template lúc 15:55:37 (journal timer 2026-10-25) |
+| **Cấu hình mới (2026-10-28)** | Branch **`1x5`** (chưa merge `master`), release **`v0.0.6.1x5`**: mỗi LXC **6 core / 16384 MiB / 30G**, **`RUNNERS_PER_CT=5`** runner/LXC, **`MAX_RUNNERS=30`** LXC → 150 runner GitHub. Thêm `FORCE_UPDATE` để thay dần LXC cũ, tự xử lý LXC thiếu runner (mục 7). ✅ Kiểm tra: `bash -n`, `shellcheck -S warning` sạch; chạy `recycle`/`status`/`clone.sh` với `pct`/`pvesh`/GitHub API **giả lập** (force update, drain qua nhiều lượt, 1/5 runner offline qua 3 lượt, `pct exec` lỗi, config cũ thiếu key mới, dry-run). ✅ Release `v0.0.6.1x5` (tag → `02492cd` trên `1x5`, workflow 2026-10-28 09:13): giải nén `lxc-runner-tools_0.0.6.1x5_all.deb` thấy code mới (`FORCE_UPDATE`, `degraded.list`, `Restart=always`) + config mẫu 6/16/30G × 5. Tag này lúc đầu trỏ nhầm `master` cũ (`28b2a40`) → đã dời tag, xóa file zip bản `1x5`. Đã cài lên host (dòng dưới); chưa build template / clone LXC mới. ⚠️ **Tài nguyên host không đủ** (mục 9). Các bước áp dụng: mục 9 |
+| Gói trên host | ✅ **`0.0.6.1x5`** (2026-10-28 ~16:20, `apt install --force-confnew`, `lxc-runner version`). Timer **đang tắt** (`inactive`) — bật lại ở cuối `rebuild-template.sh`. Backup config cũ: `/root/lxc-runner.env.bak.20261028` |
+| Config trên host (2026-10-28 ~16:22, `grep`) | ✅ = file mẫu: App 1192728/63354448 + key `github-app.pem` (600), `SOURCE_CONTAINER_ID=100`, `PCT_CORES=6`, `PCT_MEMORY=16384`, `RUNNERS_PER_CT=5`, `DRY_RUN=0`, `MAX_REBUILDS_PER_RUN=3`, `MAX_RUNNERS=30`, `FILL_TO_MAX=1`, `MAX_CLONES_PER_RUN=5`, `FORCE_UPDATE=0`. Config cũ trước đó (`diff`): `PCTSIZE=25G`, `PCT_CORES=3`, `MAX_RUNNERS=70`, `MAX_REBUILDS_PER_RUN=10`, `MAX_CLONES_PER_RUN=10` |
+| ❗ Template | ✅ **VMID 100 không tồn tại** (`pct config 100` → `Configuration file 'nodes/GG-Nha-VM-GA/lxc/100.conf' does not exist`, 2026-10-28 ~16:22) dù config trỏ 100 → host hiện **không clone được**. Cần `rebuild-template.sh` (mục 9 bước 5). ⚠️ chưa rõ template bị xóa khi nào |
+| Runner trên host (2026-10-28 ~16:22) | ✅ **49 LXC**, cả 49 `running`, 1 runner/LXC (`lxc-runner status`). Dry-run 0.0.6.1x5: không LXC nào disk đầy / thiếu runner (`Xong: rebuilt 0, removed 0 … còn 49`) |
+| Tài nguyên host (2026-10-28 ~16:22) | ✅ 32 thread, load 7,10 / 7,45 / 10,27; RAM 376G: used 175, available 201; swap 6/7G; **`local-lvm2` còn 1447G / 3576G** (`pvesh`) |
 | Auth GitHub trên host | ✅ **GitHub App** `gravityactionvn` (ID 1192728, Installation 63354448), key `/etc/lxc-runner/github-app.pem`: `require_token` → `mode=APP token=ghs_…` (2026-10-25 ~11:40). ⚠️ chưa ghi fingerprint key LXC; ⚠️ PAT cũ chưa thu hồi |
-| Timer recycle | ✅ bật, 15 phút/lượt (`systemctl list-timers` 2026-10-23). ✅ 2026-10-25 ~15:50 đang fill từ template 2/8/20: clone **186**, **187** (journal) |
-| Config trên host | ✅ lần `grep` cuối (2026-10-23 ~17:55): `DRY_RUN=0`, `FILL_TO_MAX=1`, `MAX_CLONES_PER_RUN=2`, `MAX_RUNNERS=50`, `SOURCE_CONTAINER_ID=100`. ⚠️ có thể đã đổi sau đó (file mẫu trong repo từng được sửa thành `MAX_RUNNERS=100`, `MAX_*_PER_RUN=10`) — kiểm tra bằng `grep -v '^#' /etc/lxc-runner/lxc-runner.env` |
-| Số runner trên host | ⚠️ chưa đếm lại từ 2026-10-23 (lúc đó 34 LXC: 4 từ template + 30 runner `MAY` tạo ngoài repo, đã tắt và đang được timer thay dần ~1/lượt). Chưa xác nhận đã thay hết `MAY` hay chưa → `lxc-runner status` |
-| Template 100 (2026-10-25) | ✅ build lại: `github-runner-100-20261025`, **2 core / 8192 MiB / 20G** `local-lvm2` (`pct config 100`). ✅ Docker `active` + `hello-world`; Chrome 156.0.8078.47, Edge 156.0.4314.42, Firefox 158.0.1, Node v24.22.1, Playwright 1.64.1, AWS CLI 2.38.5; tarball 2.338.0; chưa có `.runner` (`pct exec 100`, ~12:20). Template cũ (3 core/16 GiB/25G) đã xóa trước khi build. `SOURCE_CONTAINER_ID=100` không đổi. ✅ clone từ template mới chạy (runner 186, 187 do fill tạo) |
+| Timer recycle (trước 2026-10-28) | ✅ bật, 15 phút/lượt (`systemctl list-timers` 2026-10-23). ✅ 2026-10-25 ~15:50 đang fill từ template 2/8/20: clone **186**, **187** (journal) |
+| Template 100 (2026-10-25, **nay không còn**) | ✅ build lại: `github-runner-100-20261025`, **2 core / 8192 MiB / 20G** `local-lvm2` (`pct config 100`). ✅ Docker `active` + `hello-world`; Chrome 156.0.8078.47, Edge 156.0.4314.42, Firefox 158.0.1, Node v24.22.1, Playwright 1.64.1, AWS CLI 2.38.5; tarball 2.338.0; chưa có `.runner` (`pct exec 100`, ~12:20). Template cũ (3 core/16 GiB/25G) đã xóa trước khi build. `SOURCE_CONTAINER_ID=100` không đổi. ✅ clone từ template mới chạy (runner 186, 187 do fill tạo) |
 | Lỗi `pct start` (2026-10-25) | ✅ `failed to connect to monitor socket` dù container vẫn lên (nghi host bận). `start_ct` (retry ×3, kiểm tra `pct status`) từ `v0.0.6` — ✅ đã cứu clone 186 trên host. Khuyên để template **tắt hẳn** (`pct stop 100; pct set 100 --onboot 0`) |
 | OS host | ✅ Debian 13 (libc `2.41-12+deb13u4` trong output apt, 2026-10-23) |
 | OS trong container | ✅ Ubuntu 24.04 (libc `2.39-0ubuntu8.9` trong output build template) |
@@ -41,7 +43,7 @@ Cập nhật lần cuối: 2026-10-28 (repo: cấu hình mới 6 core / 16 GiB /
 
 - Node `GG-Nha-VM-GA`, Xeon Silver 4109T **32 thread**, 376 GiB RAM. CPU đã 76–89% bận trước khi thêm runner; RAM cấp phát ~3,6× thực.
 - Mạng: `vmbr0` LAN 10.128.6.102/24; **`vmbr1`** NAT 192.168.8.1/22, DHCP 192.168.8.10–192.168.11.254 (runner LXC lấy IP DHCP ở đây). MTU đường ra ~1480.
-- Storage: **`local-lvm2`** (LVM thick, ~348 GB trống lúc đo) — mỗi LXC chiếm trọn `PCTSIZE`. `local-lvm` (thin) gần đầy, không dùng.
+- Storage: **`local-lvm2`** (LVM thick; ~348 GB trống lúc đo 2026-10-22, ✅ **1447G / 3576G** trống 2026-10-28) — mỗi LXC chiếm trọn `PCTSIZE`. `local-lvm` (thin) gần đầy, không dùng.
 - Truy cập: chỉ qua **shell của Proxmox web UI** (không SSH từ Mac). Lệnh dài chạy trong `tmux`.
 
 Kiểm tra lại: `nproc; free -g; uptime; pvesh get /nodes/$(hostname -s)/storage/local-lvm2/status --output-format json | jq '{avail: (.avail/1024/1024/1024|floor), total: (.total/1024/1024/1024|floor)}'`.
@@ -138,7 +140,7 @@ Chỉ xét LXC tên khớp `LXC_NAME_PATTERN`, **trừ** template `SOURCE_CONTAI
 **LXC cần xử lý** = đang chạy và (disk ≥ `DISK_THRESHOLD` **hoặc** cần thay). **Cần thay** = lỗi thời khi `FORCE_UPDATE=1`, **hoặc thiếu runner** (dưới).
 
 **Thiếu runner** (luôn bật, kể cả `FORCE_UPDATE=0`) — vd LXC 5 runner chỉ còn 4 online:
-1. Runner process chết → systemd tự start lại sau 30s (`Restart=always`, LXC clone từ 0.0.7; unit gốc của `svc.sh` **không** có, runner chết là nằm im tới khi reboot).
+1. Runner process chết → systemd tự start lại sau 30s (`Restart=always`, LXC clone từ 0.0.6.1x5; unit gốc của `svc.sh` **không** có, runner chết là nằm im tới khi reboot).
 2. Recycle so số runner **online** trên GitHub với số thư mục `/root/actions-runner*/.runner` trong LXC (đủ `RUNNERS_PER_CT` online thì không exec). Thiếu → lượt này `systemctl start` mọi unit runner (unit đang chạy không bị ảnh hưởng, job không bị cắt), ghi `/var/lib/lxc-runner/degraded.list`.
 3. Lượt sau (15 phút) **vẫn thiếu** → thay cả LXC theo luồng rebuild (drain chờ job xong như mục dưới, tính `MAX_REBUILDS_PER_RUN`; tổng > max thì xóa). Trường hợp điển hình: đăng ký runner bị xóa trên GitHub, thư mục runner hỏng.
 - Thay cả LXC chứ không đăng ký lại riêng runner hỏng: dùng lại luồng rebuild đã có; đổi lại phải chờ cả LXC rảnh (4 runner còn lại bị gỡ labels trong lúc chờ).
@@ -147,7 +149,7 @@ Chỉ xét LXC tên khớp `LXC_NAME_PATTERN`, **trừ** template `SOURCE_CONTAI
 - LXC **tắt hẳn** → luồng "LXC đang tắt" (dưới). Tổng LXC < `MAX_RUNNERS` → fill.
 
 **Lỗi thời** (chỉ khi `FORCE_UPDATE=1` / `--force-update`): `/etc/lxc-runner-ct.env` trong LXC khác config hiện tại ở một trong `TEMPLATE` (= `<SOURCE_CONTAINER_ID>:<hostname template>`), `RUNNERS` (= `RUNNERS_PER_CT`), `CORES` (= `PCT_CORES`), `MEMORY` (= `PCT_MEMORY`).
-- LXC tạo trước 0.0.7 không có file → **luôn lỗi thời**.
+- LXC tạo trước 0.0.6.1x5 không có file → **luôn lỗi thời**.
 - Build lại template (VMID mới hoặc ngày mới trong hostname) → mọi LXC lỗi thời; disk theo template nên đổi `PCTSIZE` cũng phải build lại template. ⚠️ Build lại **cùng VMID, cùng ngày** thì không phát hiện được.
 - So với giá trị **ghi lúc clone**, không đọc CPU/RAM thực tế của Proxmox → `pct set` tay không làm LXC thành lỗi thời và không gây rebuild lặp.
 - `pct exec` lỗi (LXC đang khởi động…) → bỏ qua lượt đó, không coi là lỗi thời.
@@ -208,22 +210,22 @@ Xem trước force update: `lxc-runner recycle --dry-run --force-update` (in lý
 ## 9. Việc còn mở / rủi ro
 
 - ⏳ **Áp dụng cấu hình 6 core / 16 GiB / 30G × 5 runner × 30 LXC** (quyết định 2026-10-28, chưa làm):
-  0. (Mac) commit, push `master`, `git tag v0.0.7 && git push origin v0.0.7` → chờ Release có `lxc-runner-tools_0.0.7_all.deb`.
+  0. ✅ Release `v0.0.6.1x5` từ branch `1x5` (2026-10-28). Code mới chỉ có trên `1x5`: tag phải trỏ commit của `1x5` (tạo release trên web thì chọn Target = `1x5`, không phải `master`).
   1. Đo host + ghi trạng thái hiện tại (`lxc-runner status`, config, lệnh mục 3) → chọn `MAX_RUNNERS` khởi đầu.
   2. Tắt timer, chờ service `inactive`.
-  3. Backup config → `apt install -o Dpkg::Options::=--force-confnew ./lxc-runner-tools_0.0.7_all.deb` → `chmod 600` → `diff` với backup.
+  3. Backup config → `curl -fLO https://github.com/ynguyengravity/setup-github-runner/releases/download/v0.0.6.1x5/lxc-runner-tools_0.0.6.1x5_all.deb` → `apt install -o Dpkg::Options::=--force-confnew ./lxc-runner-tools_0.0.6.1x5_all.deb` → `chmod 600` → `diff` với backup.
   4. Sửa config: `FORCE_UPDATE=0`, `MAX_RUNNERS` theo bước 1, `SOURCE_CONTAINER_ID` đúng template hiện có. **Không** `lxc-runner clone` tay lúc này (sẽ ra LXC 6/16/5 runner trên template 20G cũ).
-  5. `rebuild-template.sh` (tải bản mới từ `master`) trong `tmux` → script tự bật lại timer ở cuối. Sau đó `pct stop <template mới>; pct set <template mới> --onboot 0`.
+  5. `rebuild-template.sh` (tải bản mới từ branch `1x5`: `https://raw.githubusercontent.com/ynguyengravity/setup-github-runner/1x5/scripts/rebuild-template.sh`) trong `tmux` → script tự bật lại timer ở cuối. Sau đó `pct stop <template mới>; pct set <template mới> --onboot 0`.
   6. Kiểm tra LXC clone thử: 5 runner online trên GitHub, `/etc/lxc-runner-ct.env`, `Restart=always`.
   7. Thử workflow nặng nhất ≥ 5 job song song trên riêng LXC thử (label tạm, vd `lxc5-test`) — mục rủi ro workflow bên dưới.
   8. `lxc-runner recycle --dry-run --force-update` → ổn thì `FORCE_UPDATE=1`.
   9. Theo dõi journal, `status`, `uptime`/`free -g`; mỗi lượt thay ≤ `MAX_REBUILDS_PER_RUN` LXC.
   10. Xong: xóa template cũ (đang chiếm 1 chỗ trong `MAX_RUNNERS`), ghi ✅ vào mục 2, tăng dần `MAX_RUNNERS`.
-  - **Quay lại cấu hình cũ** (giữ gói 0.0.7, dùng force update theo chiều ngược): tắt timer → config `SOURCE_CONTAINER_ID=100`, `RUNNERS_PER_CT=1`, `PCT_CORES=2`, `PCT_MEMORY=8192`, `FORCE_UPDATE=1` → bật timer. Cần giữ template 100 tới khi chắc chắn. Không hạ về 0.0.6: bản cũ không nhận ra runner `<hostname>-<i>`.
-- ⚠️ **Tài nguyên host không đủ cho 30 LXC × 6/16/30** (số đo 2026-10-22, nhánh `v2` — đo lại trước khi làm):
+  - **Quay lại cấu hình cũ** (giữ gói 0.0.6.1x5, dùng force update theo chiều ngược): tắt timer → config `SOURCE_CONTAINER_ID=100`, `RUNNERS_PER_CT=1`, `PCT_CORES=2`, `PCT_MEMORY=8192`, `FORCE_UPDATE=1` → bật timer. Cần giữ template 100 tới khi chắc chắn. Không hạ về 0.0.6: bản cũ không nhận ra runner `<hostname>-<i>`.
+- ⚠️ **Tài nguyên host cho 30 LXC × 6/16/30** (CPU/RAM theo số đo 2026-10-22 nhánh `v2`; 2026-10-28 load 7–10, RAM used 175/376G với 49 LXC 1 runner phần lớn rảnh):
   - CPU: 30 × 6 = **180 vCPU** trên **32 thread** (gấp 5,6 lần), host đã bận 76–89% từ trước. Đo nhánh `v2`: job browser ~1,2 thread → host chạy nhanh được khoảng **15–25 job** cùng lúc, không phải 150.
   - RAM: 30 × 16 GiB = **480 GiB** > **376 GiB** vật lý (chưa kể VM khác). Nhiều LXC dùng hết RAM cùng lúc → OOM trên host.
-  - Disk: 30 × 30G + template 30G = **930G** trên `local-lvm2` (LVM thick, chiếm đủ dung lượng), lúc đo còn **~348G** trống. Fill dừng khi hết chỗ; rebuild khi hết chỗ chuyển sang "xóa trước, clone sau".
+  - Disk: 30 × 30G + template 30G = **930G** trên `local-lvm2` (LVM thick, chiếm đủ dung lượng) — ✅ đủ: còn **1447G** (2026-10-28). Fill dừng khi hết chỗ; rebuild khi hết chỗ chuyển sang "xóa trước, clone sau".
   - Kiểm tra: lệnh ở mục 3. Chưa đủ thì giảm `MAX_RUNNERS` (vd bắt đầu từ 6–8) và tăng dần theo `uptime`.
 - ⚠️ **Tương thích workflow khi 5 runner chung 1 LXC** (chưa test): các job chạy song song chung network namespace, Docker daemon, `/tmp`, `$HOME`:
   - port cố định (dev server `localhost:3000`, `ports: 5432:5432` trong compose…) → job thứ hai lỗi `address already in use`;

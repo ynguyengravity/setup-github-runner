@@ -169,7 +169,7 @@ undrain() {
 
 # FORCE_UPDATE: so /etc/lxc-runner-ct.env (clone.sh ghi khi tạo) với cấu hình hiện tại.
 # 0 = lỗi thời (in lý do), 1 = khớp, 2 = không đọc được (container đang khởi động…) → không kết luận.
-# Container tạo trước 0.0.7 không có file → lỗi thời.
+# Container tạo trước 0.0.6.1x5 không có file → lỗi thời.
 ct_outdated() {
     local marker key got want
     marker=$(pct exec "$1" -- sh -c 'cat /etc/lxc-runner-ct.env 2>/dev/null; true') || return 2
@@ -466,7 +466,7 @@ process_ct() {
             warn "[$vmid] $name: không đọc được /etc/lxc-runner-ct.env — bỏ qua force update lượt này"
         fi
     fi
-    # Runner chết / mất đăng ký: Restart=always (clone ≥ 0.0.7) thường tự cứu; còn thiếu thì
+    # Runner chết / mất đăng ký: Restart=always (clone ≥ 0.0.6.1x5) thường tự cứu; còn thiếu thì
     # lượt này start lại service, lượt sau vẫn thiếu thì thay container
     if [ "$replace" = "0" ] && health=$(ct_runner_health "$vmid" "$name") &&
         [ "${health%/*}" -lt "${health#*/}" ]; then
