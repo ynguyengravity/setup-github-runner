@@ -1,0 +1,1 @@
+lxc 6 cpus/ 16gb/ 50GB x 5 runner x 30 máy

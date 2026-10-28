@@ -33,10 +33,12 @@ Nâng cấp: cài `.deb` mới (config giữ nguyên). Gỡ: `apt remove lxc-run
 |---|---|
 | `lxc-runner template` | Tạo container template (= `lxc_create_github_actions_runner.master.sh`) |
 | `lxc-runner clone [N]` | Clone N runner từ template (= `lxc_create_github_actions_runner.clone.sh`) |
-| `lxc-runner recycle [--dry-run]` | Dọn/rebuild runner có disk >= `DISK_THRESHOLD` |
-| `lxc-runner status` | VMID, disk %, trạng thái GitHub, bận/rảnh |
+| `lxc-runner recycle [--dry-run] [--force-update]` | Dọn/rebuild runner có disk >= `DISK_THRESHOLD`; `--force-update`: thay cả LXC khác template/cấu hình hiện tại |
+| `lxc-runner status` | VMID, disk %, trạng thái GitHub, bận/rảnh (LXC nhiều runner: `k/n`) |
 
 Biến môi trường ghi đè config: `PCT_CORES=6 lxc-runner clone 2`.
+
+`RUNNERS_PER_CT=N` (>1): mỗi LXC chạy N runner (`/root/actions-runner-<i>`, tên `<hostname>-<i>`), dùng chung CPU/RAM/disk/Docker/port. `MAX_RUNNERS` đếm **LXC**. Không đặt = 1 runner/LXC như cũ.
 
 ## Recycle hoạt động thế nào
 
@@ -51,6 +53,10 @@ Với mỗi container khớp `LXC_NAME_PATTERN` (trừ template `SOURCE_CONTAINE
    - Storage đủ chỗ: clone mới → chờ online → gỡ đăng ký + xóa cũ. Lỗi thì giữ container cũ.
    - Không đủ: gỡ đăng ký + xóa cũ → clone mới.
 
+`FORCE_UPDATE=1` (hoặc `--force-update`): LXC khác template hiện tại (ghi trong `/etc/lxc-runner-ct.env` khi clone; LXC cũ không có → lỗi thời), khác `RUNNERS_PER_CT`, `PCT_CORES`, `PCT_MEMORY` lúc clone → drain → rebuild (tổng > `MAX_RUNNERS`: xóa), tối đa `MAX_REBUILDS_PER_RUN` mỗi lượt. Bật sau khi đã build template mới.
+
+LXC cần xử lý mà đang bận: gỡ labels, giữ trạng thái drain qua các lượt (`/var/lib/lxc-runner/draining.list`, tối đa `MAX_DRAINING` LXC) tới khi hết job.
+
 Container **đang tắt**: chỉ xử lý khi tắt 2 lượt timer liên tiếp, không bị Proxmox lock, và có runner cùng tên trên GitHub (để không xóa nhầm template cũ). Khi đó gỡ đăng ký + xóa; tổng ≤ `MAX_RUNNERS` thì clone thay.
 
 `FILL_TO_MAX=1`: cuối mỗi lượt, tổng < `MAX_RUNNERS` thì clone thêm (tối đa `MAX_CLONES_PER_RUN`).
@@ -59,7 +65,7 @@ Bỏ qua hẳn một container (vd. cố ý tắt): `pct set <id> --tags lxc-run
 
 Clone dùng `config.sh --replace`: VMID vừa xóa có thể được dùng lại ngay, ra cùng tên runner trong ngày — `--replace` thay bản đăng ký cũ thay vì lỗi.
 
-An toàn: lock chung giữa `recycle`/`clone`/`template` (recycle không bao giờ thấy container clone dở); không đọc được GitHub API thì dừng; bỏ qua container không có `/root/actions-runner/.runner`.
+An toàn: lock chung giữa `recycle`/`clone`/`template` (recycle không bao giờ thấy container clone dở); không đọc được GitHub API thì dừng; bỏ qua container không có `/root/actions-runner*/.runner`.
 
 ## Build
 

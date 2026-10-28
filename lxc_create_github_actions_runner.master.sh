@@ -5,10 +5,10 @@ set -e
 # Tất cả biến đọc từ env trước (vd. /etc/lxc-runner/lxc-runner.env), fallback về giá trị mặc định
 GITHUB_RUNNER_URL="${GITHUB_RUNNER_URL:-https://github.com/actions/runner/releases/download/v2.338.0/actions-runner-linux-x64-2.338.0.tar.gz}"
 TEMPL_URL="${TEMPL_URL:-http://download.proxmox.com/images/system/ubuntu-24.04-standard_24.04-2_amd64.tar.zst}"
-PCTSIZE="${PCTSIZE:-20G}"
+PCTSIZE="${PCTSIZE:-30G}"
 # Container resources. Host RAM is heavily overcommitted, keep these modest.
-PCT_CORES="${PCT_CORES:-2}"
-PCT_MEMORY="${PCT_MEMORY:-8192}"    # MiB
+PCT_CORES="${PCT_CORES:-6}"
+PCT_MEMORY="${PCT_MEMORY:-16384}"   # MiB
 PCT_SWAP="${PCT_SWAP:-4096}"        # MiB
 PCT_STORAGE="${PCT_STORAGE:-local-lvm2}"
 PCT_BRIDGE="${PCT_BRIDGE:-vmbr1}"

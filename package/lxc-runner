@@ -17,8 +17,10 @@ Cách dùng: lxc-runner <lệnh> [tham số]
 
   template            Tạo container template (cài browsers, Node, Playwright, Docker...)
   clone [N]           Clone N runner mới từ template (mặc định 1)
-  recycle [--dry-run] Dọn/rebuild runner có disk >= DISK_THRESHOLD khi đang rảnh
-  status              Liệt kê runner: disk, trạng thái GitHub, bận/rảnh
+  recycle [--dry-run] [--force-update]
+                      Dọn/rebuild runner có disk >= DISK_THRESHOLD khi đang rảnh;
+                      --force-update: rebuild cả LXC khác template/cấu hình hiện tại
+  status              Liệt kê LXC: disk, trạng thái GitHub, bận/rảnh
   version             In phiên bản
 
 Cấu hình: ${LXC_RUNNER_CONFIG}
@@ -68,15 +70,19 @@ cmd_status() {
     local cts total
     cts=$(pve_list_runner_cts)
     total=$(jq 'length' <<< "$cts")
-    echo "Runners: ${total}${MAX_RUNNERS:+ / max ${MAX_RUNNERS}}"
+    # GITHUB/BUSY gộp mọi runner của LXC: online/offline/no/yes khi tất cả như nhau, ngược lại k/n
+    echo "Runners: ${total}${MAX_RUNNERS:+ / max ${MAX_RUNNERS}} LXC × ${RUNNERS_PER_CT:-1} runner"
     printf "%-6s %-40s %-8s %5s  %-8s %s\n" VMID NAME STATUS DISK GITHUB BUSY
-    jq -r --argjson r "$runners" '
+    jq -r --argjson r "$runners" "$JQ_CT_RUNNERS"'
         .[] | . as $ct
-        | ($r | map(select(.name == $ct.name)) | first) as $gh
+        | ($r | ct_runners($ct.name)) as $gh
+        | ($gh | length) as $n
+        | ($gh | map(select(.status == "online")) | length) as $on
+        | ($gh | map(select(.busy)) | length) as $busy
         | [ .vmid, .name, .status,
             (if .maxdisk > 0 then "\((.disk * 100 / .maxdisk) | floor)%" else "-" end),
-            ($gh.status // "-"),
-            (if $gh == null then "-" elif $gh.busy then "yes" else "no" end) ]
+            (if $n == 0 then "-" elif $on == $n then "online" elif $on == 0 then "offline" else "\($on)/\($n)" end),
+            (if $n == 0 then "-" elif $busy == 0 then "no" elif $n == 1 then "yes" else "\($busy)/\($n)" end) ]
         | @tsv' <<< "$cts" |
     while IFS=$'\t' read -r vmid name status disk gh busy; do
         printf "%-6s %-40s %-8s %5s  %-8s %s\n" "$vmid" "$name" "$status" "$disk" "$gh" "$busy"

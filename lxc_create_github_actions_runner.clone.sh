@@ -13,7 +13,15 @@ ORGNAME="${ORGNAME:-Gravity-Global}"
 PCT_CORES="${PCT_CORES:-}"
 PCT_MEMORY="${PCT_MEMORY:-}"   # MiB
 PCT_SWAP="${PCT_SWAP:-}"       # MiB
+# Số runner trong mỗi container. 1 = kiểu cũ: /root/actions-runner, tên runner = hostname.
+# >1: /root/actions-runner-<i>, tên runner = <hostname>-<i>, dùng chung CPU/RAM/disk/Docker.
+RUNNERS_PER_CT="${RUNNERS_PER_CT:-1}"
 CURRENT_DATE=$(date +%Y%m%d)
+
+if ! [[ "$RUNNERS_PER_CT" =~ ^[1-9][0-9]*$ ]]; then
+    echo "ERROR: RUNNERS_PER_CT phải là số nguyên dương: '$RUNNERS_PER_CT'" >&2
+    exit 1
+fi
 
 # Get GitHub token
 # Nếu chạy unattended (từ service/cron): bắt buộc GITHUB_TOKEN phải có trong env
@@ -93,6 +101,9 @@ sanitize_container_config $SOURCE_CONTAINER_ID
 # Get next available container ID
 NEW_PCTID=$(pvesh get /cluster/nextid)
 GITHUB_RUNNER_FILE=$(basename $GITHUB_RUNNER_URL)   # dùng làm tên file bên trong container
+CT_HOSTNAME=github-runner-${NEW_PCTID}-${CURRENT_DATE}
+# Ghi vào container để `recycle` (FORCE_UPDATE) biết container clone từ template nào
+TEMPLATE_TAG="${SOURCE_CONTAINER_ID}:$(pct config $SOURCE_CONTAINER_ID | awk '/^hostname:/ {print $2}')"
 
 log "-- Cloning container ${SOURCE_CONTAINER_ID} to new container ID: ${NEW_PCTID}"
 
@@ -107,7 +118,7 @@ fi
 # Clone the container
 log "-- Cloning container..."
 pct clone $SOURCE_CONTAINER_ID $NEW_PCTID \
-    -hostname github-runner-${NEW_PCTID}-${CURRENT_DATE} \
+    -hostname ${CT_HOSTNAME} \
     -full 1
 
 # Configure the cloned container
@@ -121,7 +132,7 @@ log "-- Sanitizing cloned container config ${NEW_PCTID}"
 sanitize_container_config $NEW_PCTID
 
 # Update hostname in container
-pct set $NEW_PCTID --hostname github-runner-${NEW_PCTID}-${CURRENT_DATE}
+pct set $NEW_PCTID --hostname ${CT_HOSTNAME}
 
 # Apply resource overrides if provided
 [ -n "$PCT_CORES" ] && pct set $NEW_PCTID --cores $PCT_CORES
@@ -173,44 +184,6 @@ if [ -z "$RUNNER_TOKEN" ]; then
     exit 1
 fi
 
-# Install GitHub Actions runner — tarball already pre-downloaded in template (master.sh)
-log "-- Installing GitHub Actions runner (using pre-downloaded tarball)"
-pct exec $NEW_PCTID -- bash -c "
-    set -e
-    export LANG=en_US.UTF-8
-    export LC_ALL=en_US.UTF-8
-    cd /root/actions-runner
-
-    if [ ! -f ${GITHUB_RUNNER_FILE} ]; then
-        echo '⚠️  Tarball not found in template, downloading fallback...'
-        curl -fsSL -o ${GITHUB_RUNNER_FILE} -L ${GITHUB_RUNNER_URL}
-    fi
-
-    echo '📦 Extracting...'
-    tar xzf ${GITHUB_RUNNER_FILE}
-
-    echo '🗑️  Removing tarball...'
-    rm -f ${GITHUB_RUNNER_FILE}
-
-    echo '⚙️  Configuring runner...'
-    # --replace: a freed VMID can be reused on the same day, giving the same runner
-    # name as a destroyed container whose GitHub registration may still exist
-    RUNNER_ALLOW_RUNASROOT=1 ./config.sh --unattended --replace \
-        --url ${RUNNER_URL} \
-        --token ${RUNNER_TOKEN} \
-        --name github-runner-${NEW_PCTID}-${CURRENT_DATE} \
-        --labels ${RUNNER_LABELS} \
-        --runnergroup '${RUNNER_GROUP}'
-
-    ./svc.sh install root
-    ./svc.sh start
-    echo '✅ Runner installed and started'
-"
-
-# Configure runner service to start automatically on boot
-log "-- Configuring runner service to start automatically on boot"
-pct exec $NEW_PCTID -- bash -c "systemctl enable actions.runner.${ORGNAME}.github-runner-${NEW_PCTID}-${CURRENT_DATE}.service"
-
 # Add locale settings to container's .bashrc
 pct exec $NEW_PCTID -- bash -c "echo 'export LANG=en_US.UTF-8' >> /root/.bashrc"
 pct exec $NEW_PCTID -- bash -c "echo 'export LC_ALL=en_US.UTF-8' >> /root/.bashrc"
@@ -218,17 +191,65 @@ pct exec $NEW_PCTID -- bash -c "echo 'export LC_ALL=en_US.UTF-8' >> /root/.bashr
 # Verify AWS CLI installation and ensure it's in PATH for runner sessions
 log "-- Verifying AWS CLI installation"
 pct exec $NEW_PCTID -- bash -c "which aws && aws --version || echo 'AWS CLI installation failed!'"
-pct exec $NEW_PCTID -- bash -c "echo 'Ensuring AWS CLI is in PATH...'"
 pct exec $NEW_PCTID -- bash -c "ln -sf /usr/local/bin/aws /usr/bin/aws"
 pct exec $NEW_PCTID -- bash -c "ln -sf /usr/local/bin/aws_completer /usr/bin/aws_completer"
 
-# Add AWS CLI to GitHub Actions runner service environment
-log "-- Adding AWS CLI to GitHub Actions runner service environment"
-pct exec $NEW_PCTID -- bash -c "mkdir -p /etc/systemd/system/actions.runner.${ORGNAME}.github-runner-${NEW_PCTID}-${CURRENT_DATE}.service.d/"
-pct exec $NEW_PCTID -- bash -c "echo '[Service]' > /etc/systemd/system/actions.runner.${ORGNAME}.github-runner-${NEW_PCTID}-${CURRENT_DATE}.service.d/path.conf"
-pct exec $NEW_PCTID -- bash -c "echo 'Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin' >> /etc/systemd/system/actions.runner.${ORGNAME}.github-runner-${NEW_PCTID}-${CURRENT_DATE}.service.d/path.conf"
-pct exec $NEW_PCTID -- bash -c "systemctl daemon-reload"
-pct exec $NEW_PCTID -- bash -c "systemctl restart actions.runner.${ORGNAME}.github-runner-${NEW_PCTID}-${CURRENT_DATE}.service || true"
+# Install GitHub Actions runner(s) — tarball already pre-downloaded in template (master.sh)
+TARBALL=/root/actions-runner/${GITHUB_RUNNER_FILE}
+pct exec $NEW_PCTID -- bash -c "
+    set -e
+    if [ ! -f ${TARBALL} ]; then
+        echo '⚠️  Tarball not found in template, downloading fallback...'
+        mkdir -p /root/actions-runner
+        curl -fsSL -o ${TARBALL} -L ${GITHUB_RUNNER_URL}
+    fi
+"
+
+RUNNER_NAMES=()
+for i in $(seq 1 "$RUNNERS_PER_CT"); do
+    if [ "$RUNNERS_PER_CT" -eq 1 ]; then
+        RUNNER_DIR=/root/actions-runner
+        RUNNER_NAME=${CT_HOSTNAME}
+    else
+        RUNNER_DIR=/root/actions-runner-${i}
+        RUNNER_NAME=${CT_HOSTNAME}-${i}
+    fi
+    RUNNER_NAMES+=("$RUNNER_NAME")
+    log "-- Installing GitHub Actions runner ${i}/${RUNNERS_PER_CT}: ${RUNNER_NAME} (${RUNNER_DIR})"
+    pct exec $NEW_PCTID -- bash -c "
+        set -e
+        export LANG=en_US.UTF-8
+        export LC_ALL=en_US.UTF-8
+        mkdir -p ${RUNNER_DIR}
+        cd ${RUNNER_DIR}
+        tar xzf ${TARBALL}
+
+        echo '⚙️  Configuring runner...'
+        # --replace: a freed VMID can be reused on the same day, giving the same runner
+        # name as a destroyed container whose GitHub registration may still exist
+        RUNNER_ALLOW_RUNASROOT=1 ./config.sh --unattended --replace \
+            --url ${RUNNER_URL} \
+            --token ${RUNNER_TOKEN} \
+            --name ${RUNNER_NAME} \
+            --labels ${RUNNER_LABELS} \
+            --runnergroup '${RUNNER_GROUP}'
+
+        # svc.sh install enables the unit and writes its name to .service
+        ./svc.sh install root
+        SVC=\$(cat .service)
+        # AWS CLI (/usr/local/bin) in PATH for jobs
+        mkdir -p /etc/systemd/system/\${SVC}.d
+        printf '[Service]\nEnvironment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n' \
+            > /etc/systemd/system/\${SVC}.d/path.conf
+        systemctl daemon-reload
+        systemctl restart \${SVC}
+        echo '✅ Runner installed and started'
+    "
+done
+
+pct exec $NEW_PCTID -- bash -c "rm -f ${TARBALL}; \
+    printf 'TEMPLATE=%s\nRUNNERS=%s\nCORES=%s\nMEMORY=%s\n' \
+        '${TEMPLATE_TAG}' '${RUNNERS_PER_CT}' '${PCT_CORES}' '${PCT_MEMORY}' > /etc/lxc-runner-ct.env"
 
 # Enable auto-start for the container
 log "-- Enabling auto-start for container $NEW_PCTID"
@@ -243,7 +264,7 @@ fi
 
 log "-- Setup completed successfully!"
 log "-- Container ID: $NEW_PCTID is now running GitHub Actions runner for $ORGNAME"
-log "-- Runner name: github-runner-${NEW_PCTID}-${CURRENT_DATE}"
+log "-- Runner name(s): ${RUNNER_NAMES[*]}"
 log "-- Runner labels: ${RUNNER_LABELS}"
 log "-- Runner group: ${RUNNER_GROUP}"
 log "-- Auto-start enabled: Container will start automatically when Proxmox boots"

@@ -19,7 +19,7 @@ command -v lxc-runner > /dev/null || die "Chưa cài lxc-runner-tools"
 # shellcheck source=/dev/null
 source /usr/lib/lxc-runner/common.sh
 load_config
-PCTSIZE="${PCTSIZE:-20G}"
+PCTSIZE="${PCTSIZE:-30G}"
 PCT_STORAGE="${PCT_STORAGE:-local-lvm2}"
 OLD="$SOURCE_CONTAINER_ID"
 

@@ -155,11 +155,13 @@ gh_list_runners() {
     echo "$all"
 }
 
-# gh_find_runner NAME [RUNNERS_JSON] → runner object or empty
-gh_find_runner() {
-    local name="$1" runners="${2:-}"
-    [ -n "$runners" ] || runners=$(gh_list_runners) || return 1
-    jq -c --arg n "$name" 'map(select(.name == $n)) | first // empty' <<< "$runners"
+# Runner GitHub của một container: tên = hostname (1 runner/LXC, kiểu cũ) hoặc
+# hostname-<số> (RUNNERS_PER_CT > 1). Dùng chung cho recycle và status.
+JQ_CT_RUNNERS='def ct_runners($n): map(select(.name == $n or ((.name | ltrimstr($n + "-")) | test("^[0-9]+$"))));'
+
+# ct_runners HOSTNAME RUNNERS_JSON → JSON array
+ct_runners() {
+    jq -c --arg n "$1" "$JQ_CT_RUNNERS"' ct_runners($n)' <<< "$2"
 }
 
 # ── Proxmox ────────────────────────────────────────────────────────────────
@@ -200,9 +202,10 @@ ct_disk_pct() {
     pct exec "$1" -- df -P / 2>/dev/null | awk 'NR==2 { sub("%", "", $5); print $5 }'
 }
 
-# True if the container holds a registered runner (skips templates/broken CTs)
+# True if the container holds a registered runner (skips templates/broken CTs).
+# /root/actions-runner (1 runner/LXC) hoặc /root/actions-runner-<i> (RUNNERS_PER_CT > 1)
 ct_has_runner() {
-    pct exec "$1" -- test -f /root/actions-runner/.runner > /dev/null 2>&1
+    pct exec "$1" -- bash -c 'ls /root/actions-runner*/.runner' > /dev/null 2>&1
 }
 
 # True if a job process is running inside the container
