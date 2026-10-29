@@ -73,8 +73,10 @@ cmd_status() {
     # GITHUB/BUSY gộp mọi runner của LXC: online/offline/no/yes khi tất cả như nhau, ngược lại k/n
     echo "Runners: ${total}${MAX_RUNNERS:+ / max ${MAX_RUNNERS}} LXC × ${RUNNERS_PER_CT:-1} runner"
     printf "%-6s %-40s %-8s %5s  %-8s %s\n" VMID NAME STATUS DISK GITHUB BUSY
-    jq -r --argjson r "$runners" "$JQ_CT_RUNNERS"'
-        .[] | . as $ct
+    # runners qua file (không qua đối số): danh sách lớn vượt giới hạn 128 KB/đối số
+    jq -r --slurpfile rs <(printf '%s' "$runners") "$JQ_CT_RUNNERS"'
+        $rs[0] as $r
+        | .[] | . as $ct
         | ($r | ct_runners($ct.name)) as $gh
         | ($gh | length) as $n
         | ($gh | map(select(.status == "online")) | length) as $on

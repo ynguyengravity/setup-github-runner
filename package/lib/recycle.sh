@@ -236,7 +236,7 @@ wait_online() {
     while [ "$waited" -lt "$ONLINE_WAIT" ]; do
         all=$(gh_list_runners) || all='[]'
         online=$(ct_runners "$name" "$all" | jq 'map(select(.status == "online")) | length')
-        if [ "$online" -ge "$RUNNERS_PER_CT" ]; then
+        if [ "${online:-0}" -ge "$RUNNERS_PER_CT" ]; then
             return 0
         fi
         sleep 10

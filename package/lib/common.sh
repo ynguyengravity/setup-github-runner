@@ -142,17 +142,19 @@ gh_api() {
     curl "${args[@]}" "https://api.github.com${path}"
 }
 
-# All org runners as a single JSON array (handles pagination)
+# All org runners as a single JSON array (handles pagination).
+# Gộp các trang qua stdin: --argjson với danh sách lớn vượt giới hạn 128 KB/đối số
+# ("Argument list too long" khi org có vài trăm runner).
 gh_list_runners() {
-    local page=1 batch all='[]' count
+    local page=1 batch pages='' count
     while :; do
         batch=$(gh_api GET "/orgs/${ORGNAME}/actions/runners?per_page=100&page=${page}") || return 1
-        all=$(jq -c --argjson a "$all" '$a + .runners' <<< "$batch")
-        count=$(jq '.runners | length' <<< "$batch")
+        count=$(jq '.runners | length' <<< "$batch") || return 1
+        pages+="$batch"$'\n'
         [ "$count" -lt 100 ] && break
         page=$((page + 1))
     done
-    echo "$all"
+    jq -cs 'map(.runners) | add // []' <<< "$pages"
 }
 
 # Runner GitHub của một container: tên = hostname (1 runner/LXC, kiểu cũ) hoặc
