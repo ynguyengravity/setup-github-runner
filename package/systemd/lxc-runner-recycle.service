@@ -7,5 +7,6 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 ExecStart=/usr/sbin/lxc-runner recycle
-TimeoutStartSec=3600
+# Lượt không bắt đầu clone mới sau RUN_TIME_BUDGET_MIN (40 phút) + 1 clone có thể ~1 giờ khi host quá tải
+TimeoutStartSec=7200
 SyslogIdentifier=lxc-runner-recycle

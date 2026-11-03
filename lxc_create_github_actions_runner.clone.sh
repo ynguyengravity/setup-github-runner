@@ -251,8 +251,8 @@ for i in $(seq 1 "$RUNNERS_PER_CT"); do
 done
 
 pct exec $NEW_PCTID -- bash -c "rm -f ${TARBALL}; \
-    printf 'TEMPLATE=%s\nRUNNERS=%s\nCORES=%s\nMEMORY=%s\n' \
-        '${TEMPLATE_TAG}' '${RUNNERS_PER_CT}' '${PCT_CORES}' '${PCT_MEMORY}' > /etc/lxc-runner-ct.env"
+    printf 'TEMPLATE=%s\nRUNNERS=%s\nCORES=%s\nMEMORY=%s\nCLONED_AT=%s\n' \
+        '${TEMPLATE_TAG}' '${RUNNERS_PER_CT}' '${PCT_CORES}' '${PCT_MEMORY}' '$(date +%s)' > /etc/lxc-runner-ct.env"
 
 # Enable auto-start for the container
 log "-- Enabling auto-start for container $NEW_PCTID"

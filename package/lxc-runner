@@ -55,7 +55,8 @@ cmd_clone() {
         log "== Clone runner $i/$n"
         # Làm mới mỗi lần: clone N runner có thể chạy lâu hơn hạn installation token
         gh_auth_refresh || { err "Không lấy được token GitHub"; exit 1; }
-        GITHUB_TOKEN="$GH_AUTH_TOKEN" "$LXC_RUNNER_LIB/clone.sh" < /dev/null
+        # 9>&-: tiến trình con kẹt (umount…) không giữ lock sau khi lệnh này bị dừng
+        GITHUB_TOKEN="$GH_AUTH_TOKEN" "$LXC_RUNNER_LIB/clone.sh" < /dev/null 9>&-
     done
 }
 

@@ -61,7 +61,11 @@ LXC cần xử lý mà đang bận: gỡ labels, giữ trạng thái drain qua c
 
 Container **đang tắt**: chỉ xử lý khi tắt 2 lượt timer liên tiếp, không bị Proxmox lock, và có runner cùng tên trên GitHub (để không xóa nhầm template cũ). Khi đó gỡ đăng ký + xóa; tổng ≤ `MAX_RUNNERS` thì clone thay.
 
+`NIGHTLY_REBUILD=1`: trong `NIGHTLY_HOURS` (mặc định `21-6`), LXC disk > `NIGHTLY_DISK_THRESHOLD` % (mặc định 50) và clone đã ≥ `NIGHTLY_MIN_AGE_HOURS` giờ (mặc định 12) → thay bằng LXC mới (bận thì gỡ labels chờ job xong, không dọn trước), tính chung `MAX_REBUILDS_PER_RUN`. LXC có disk cao được xét trước.
+
 `FILL_TO_MAX=1`: cuối mỗi lượt, tổng < `MAX_RUNNERS` thì clone thêm (tối đa `MAX_CLONES_PER_RUN`).
+
+Quá `RUN_TIME_BUDGET_MIN` phút (mặc định 40) kể từ đầu lượt thì không bắt đầu rebuild/clone mới, để lượt sau — tránh lượt vượt `TimeoutStartSec` (2 giờ) và bị systemd giết giữa chừng.
 
 Bỏ qua hẳn một container (vd. cố ý tắt): `pct set <id> --tags lxc-runner-skip`.
 

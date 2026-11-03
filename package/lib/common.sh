@@ -199,6 +199,12 @@ lock_or_skip() {
     flock -n 9
 }
 
+# Tiến trình con không thừa hưởng fd lock: umount/lvremove kẹt chờ I/O sống sót sau khi
+# systemd giết lượt recycle và giữ lock, chặn mọi lượt sau (sự cố 2026-10-28). Container
+# đang clone/xóa dở đã có lock của Proxmox (create/disk), recycle bỏ qua container bị lock.
+pct()   { command pct "$@" 9>&-; }
+pvesh() { command pvesh "$@" 9>&-; }
+
 # Root filesystem usage in percent, measured inside the container
 ct_disk_pct() {
     pct exec "$1" -- df -P / 2>/dev/null | awk 'NR==2 { sub("%", "", $5); print $5 }'

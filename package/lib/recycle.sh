@@ -6,7 +6,9 @@
 #   - lỗi thời khi FORCE_UPDATE=1 (/etc/lxc-runner-ct.env khác template / RUNNERS_PER_CT /
 #     PCT_CORES / PCT_MEMORY hiện tại);
 #   - thiếu runner: số runner online trên GitHub < số runner cấu hình trong container.
-#     Lượt đầu chỉ start lại runner service; lượt sau vẫn thiếu thì thay (degraded.list).
+#     Lượt đầu chỉ start lại runner service; lượt sau vẫn thiếu thì thay (degraded.list);
+#   - rebuild đêm (NIGHTLY_REBUILD=1): trong NIGHTLY_HOURS, disk > NIGHTLY_DISK_THRESHOLD
+#     và clone đã >= NIGHTLY_MIN_AGE_HOURS giờ.
 # Luồng cho mỗi container cần xử lý:
 #   1. bận (GitHub API / Runner.Worker) → gỡ labels, giữ drain qua các lượt (draining.list,
 #      tối đa MAX_DRAINING container) tới khi hết job
@@ -58,6 +60,12 @@ FILL_TO_MAX="${FILL_TO_MAX:-0}"             # 1 = clone thêm cho đủ MAX_RUNN
 MAX_CLONES_PER_RUN="${MAX_CLONES_PER_RUN:-2}"
 RUNNERS_PER_CT="${RUNNERS_PER_CT:-1}"
 MAX_DRAINING="${MAX_DRAINING:-$MAX_REBUILDS_PER_RUN}"   # số container drain chờ job xong cùng lúc
+NIGHTLY_REBUILD="${NIGHTLY_REBUILD:-0}"     # 1 = rebuild đêm container disk > NIGHTLY_DISK_THRESHOLD
+NIGHTLY_HOURS="${NIGHTLY_HOURS:-21-6}"
+NIGHTLY_DISK_THRESHOLD="${NIGHTLY_DISK_THRESHOLD:-50}"
+NIGHTLY_MIN_AGE_HOURS="${NIGHTLY_MIN_AGE_HOURS:-12}"
+RUN_TIME_BUDGET_MIN="${RUN_TIME_BUDGET_MIN:-40}"   # quá số phút này thì không bắt đầu clone mới
+START_TS=$(date +%s)
 
 REBUILT=0 REMOVED=0 CLEANED=0 ADDED=0 SKIPPED_BUSY=0 FAILED=0
 BUDGET_USED=0    # rebuild + xóa do FORCE_UPDATE, giới hạn MAX_REBUILDS_PER_RUN
@@ -82,15 +90,31 @@ DEGRADED_NOW=""
 
 # ── Helpers ────────────────────────────────────────────────────────────────
 
-in_rebuild_window() {
-    [ -z "$REBUILD_HOURS" ] && return 0
-    local start="${REBUILD_HOURS%-*}" end="${REBUILD_HOURS#*-}" h
+# in_hours "S-E": giờ hiện tại trong [S, E), cho phép vắt qua nửa đêm (vd 21-6)
+in_hours() {
+    local start="${1%-*}" end="${1#*-}" h
     h=$((10#$(date +%H)))
     if [ "$start" -le "$end" ]; then
         [ "$h" -ge "$start" ] && [ "$h" -lt "$end" ]
     else
         [ "$h" -ge "$start" ] || [ "$h" -lt "$end" ]
     fi
+}
+
+in_rebuild_window() {
+    [ -z "$REBUILD_HOURS" ] && return 0
+    in_hours "$REBUILD_HOURS"
+}
+
+# Còn trong ngân sách thời gian của lượt: clone dưới tải nặng có thể mất ~1 giờ, lượt
+# vượt TimeoutStartSec bị systemd giết giữa chừng và để lại container clone dở
+time_left() {
+    [ $(( $(date +%s) - START_TS )) -lt $((RUN_TIME_BUDGET_MIN * 60)) ]
+}
+
+# Được bắt đầu rebuild / clone thay thế ở lượt này?
+can_rebuild() {
+    [ "$BUDGET_USED" -lt "$MAX_REBUILDS_PER_RUN" ] && in_rebuild_window && time_left
 }
 
 # Trả về 0 = bận, 1 = rảnh, 2 = không xác định (coi như bận).
@@ -189,6 +213,21 @@ ct_outdated() {
     return 1
 }
 
+# Rebuild đêm: 0 = đến hạn (in lý do), 1 = không. Chỉ exec vào container khi disk vượt ngưỡng.
+# Container không có CLONED_AT (clone trước 0.0.6.1x5.3) coi như đủ tuổi.
+nightly_due() {
+    local vmid="$1" used="$2" marker cloned age
+    [ "$NIGHTLY_REBUILD" = "1" ] && [ -n "$used" ] && in_hours "$NIGHTLY_HOURS" || return 1
+    [ "$used" -gt "$NIGHTLY_DISK_THRESHOLD" ] || return 1
+    marker=$(pct exec "$vmid" -- sh -c 'cat /etc/lxc-runner-ct.env 2>/dev/null; true') || return 1
+    cloned=$(sed -n 's/^CLONED_AT=//p' <<< "$marker")
+    if [[ "$cloned" =~ ^[0-9]+$ ]]; then
+        age=$(( ($(date +%s) - cloned) / 3600 ))
+        [ "$age" -ge "$NIGHTLY_MIN_AGE_HOURS" ] || return 1
+    fi
+    echo "rebuild đêm: disk ${used}% > ${NIGHTLY_DISK_THRESHOLD}%${age:+, clone ${age} giờ trước}"
+}
+
 # In "<online>/<cấu hình>": runner online trên GitHub / số thư mục runner đã đăng ký trong container.
 # Đủ RUNNERS_PER_CT runner online thì không cần exec vào container.
 ct_runner_health() {
@@ -223,7 +262,7 @@ clone_new() {
     NEW_ID=""
     gh_auth_refresh || return 1
     logf=$(mktemp)
-    GITHUB_TOKEN="$GH_AUTH_TOKEN" "$LXC_RUNNER_LIB/clone.sh" < /dev/null 2>&1 | tee "$logf" >&2
+    GITHUB_TOKEN="$GH_AUTH_TOKEN" "$LXC_RUNNER_LIB/clone.sh" < /dev/null 9>&- 2>&1 | tee "$logf" >&2
     rc=${PIPESTATUS[0]}
     NEW_ID=$(sed -n 's/^NEW_PCTID=\([0-9]*\)$/\1/p' "$logf" | tail -n1)
     rm -f "$logf"
@@ -339,9 +378,9 @@ process_stopped() {
     if [ -n "$MAX_RUNNERS" ] && [ "$RUNNER_TOTAL" -gt "$MAX_RUNNERS" ]; then
         over_max=1
     fi
-    if [ "$over_max" = "0" ] && [ "$BUDGET_USED" -ge "$MAX_REBUILDS_PER_RUN" ]; then
+    if [ "$over_max" = "0" ] && { [ "$BUDGET_USED" -ge "$MAX_REBUILDS_PER_RUN" ] || ! time_left; }; then
         STOPPED_NOW+="$vmid:$name "
-        warn "[$vmid] $name: stopped — chờ lượt rebuild sau (giới hạn mỗi lượt)"
+        warn "[$vmid] $name: stopped — chờ lượt rebuild sau (giới hạn mỗi lượt / hết thời gian lượt)"
         return 0
     fi
 
@@ -409,6 +448,10 @@ fill_to_max() {
 
     info "Fill: thiếu ${missing} runner (${RUNNER_TOTAL}/${MAX_RUNNERS}) — clone thêm ${n}"
     for ((i = 1; i <= n; i++)); do
+        if ! time_left; then
+            info "Fill: hết ${RUN_TIME_BUDGET_MIN} phút của lượt — clone tiếp ở lượt sau"
+            break
+        fi
         if ! storage_allows_clone_first; then
             warn "Fill: storage ${PCT_STORAGE} không đủ chỗ — dừng"
             break
@@ -459,7 +502,7 @@ process_ct() {
     fi
     [ -n "$pct_used" ] && [ "$pct_used" -ge "$DISK_THRESHOLD" ] && full=1
     if [ "$FORCE_UPDATE" = "1" ]; then
-        why=$(ct_replace "$vmid"); rc=$?
+        why=$(ct_outdated "$vmid"); rc=$?
         if [ "$rc" -eq 0 ]; then
             replace=1
         elif [ "$rc" -eq 2 ]; then
@@ -478,6 +521,11 @@ process_ct() {
             warn "[$vmid] $name: chỉ ${health} runner online — start lại runner service, lượt sau vẫn thiếu thì thay"
             [ "$DRY_RUN" = "1" ] || ct_runner_service start "$vmid" || warn "  Start runner service thất bại"
         fi
+    fi
+    # Rebuild đêm: đi luồng "cần thay" (bận thì gỡ labels chờ job xong, rảnh thì rebuild, không dọn).
+    # Hết khung giờ khi đang drain → lượt sau không còn cần thay → trả labels.
+    if [ "$full" = "0" ] && [ "$replace" = "0" ] && why=$(nightly_due "$vmid" "$pct_used"); then
+        replace=1
     fi
 
     if [ "$full" = "0" ] && [ "$replace" = "0" ]; then
@@ -510,7 +558,7 @@ process_ct() {
     fi
     # Chỉ cần thay (disk chưa đầy): cần còn lượt rebuild và trong khung giờ, kể cả để bắt đầu drain
     local can_update=1
-    if [ "$full" = "0" ] && { [ "$BUDGET_USED" -ge "$MAX_REBUILDS_PER_RUN" ] || ! in_rebuild_window; }; then
+    if [ "$full" = "0" ] && ! can_rebuild; then
         can_update=0
     fi
 
@@ -550,7 +598,7 @@ process_ct() {
     if [ "$can_update" = "0" ]; then
         # Đã drain từ trước: giữ nguyên, không để job mới vào trong lúc chờ lượt rebuild
         [ "$was_draining" = "1" ] && keep_draining "$vmid" "$name"
-        info "  Cần thay — chờ lượt rebuild sau (giới hạn mỗi lượt / khung giờ)"
+        info "  Cần thay — chờ lượt rebuild sau (giới hạn mỗi lượt / khung giờ / thời gian lượt)"
         return 0
     fi
 
@@ -592,10 +640,10 @@ process_ct() {
         fi
     fi
 
-    if [ "$BUDGET_USED" -ge "$MAX_REBUILDS_PER_RUN" ] || ! in_rebuild_window; then
+    if ! can_rebuild; then
         undrain "$vmid"
         # Log only: notifying here would repeat every timer tick until the rebuild happens
-        warn "  Disk vẫn ${after:-$pct_used}% — chờ lượt rebuild sau (giới hạn mỗi lượt / khung giờ)"
+        warn "  Disk vẫn ${after:-$pct_used}% — chờ lượt rebuild sau (giới hạn mỗi lượt / khung giờ / thời gian lượt)"
         return 0
     fi
 
@@ -618,11 +666,24 @@ if ! lock_or_skip; then
     exit 0
 fi
 
-info "Recycle: threshold ${DISK_THRESHOLD}%, clean target ${CLEAN_TARGET}%, dry-run ${DRY_RUN}, force-update ${FORCE_UPDATE}"
+info "Recycle: threshold ${DISK_THRESHOLD}%, clean target ${CLEAN_TARGET}%, dry-run ${DRY_RUN}, force-update ${FORCE_UPDATE}, nightly ${NIGHTLY_REBUILD}"
 
 if ! [[ "$RUNNERS_PER_CT" =~ ^[1-9][0-9]*$ ]]; then
     err "RUNNERS_PER_CT phải là số nguyên dương: '$RUNNERS_PER_CT'"
     exit 2
+fi
+if ! [[ "$RUN_TIME_BUDGET_MIN" =~ ^[1-9][0-9]*$ ]]; then
+    err "RUN_TIME_BUDGET_MIN phải là số nguyên dương: '$RUN_TIME_BUDGET_MIN'"
+    exit 2
+fi
+if [ "$NIGHTLY_REBUILD" = "1" ]; then
+    if ! [[ "$NIGHTLY_HOURS" =~ ^([0-9]|1[0-9]|2[0-3])-([0-9]|1[0-9]|2[0-4])$ ]] ||
+        ! [[ "$NIGHTLY_DISK_THRESHOLD" =~ ^[0-9]+$ ]] || ! [[ "$NIGHTLY_MIN_AGE_HOURS" =~ ^[0-9]+$ ]]; then
+        err "NIGHTLY_HOURS (vd 21-6), NIGHTLY_DISK_THRESHOLD, NIGHTLY_MIN_AGE_HOURS không hợp lệ"
+        exit 2
+    fi
+    in_hours "$NIGHTLY_HOURS" &&
+        info "Rebuild đêm: trong khung ${NIGHTLY_HOURS} — LXC disk > ${NIGHTLY_DISK_THRESHOLD}%, clone >= ${NIGHTLY_MIN_AGE_HOURS} giờ"
 fi
 
 if [ "$FORCE_UPDATE" = "1" ]; then
@@ -664,8 +725,10 @@ while IFS=$'\t' read -r vmid name status lock disk maxdisk <&3; do
     # Keep the cached token fresh in this shell; $(...) subshells inherit it
     gh_auth_refresh || warn "Làm mới token GitHub thất bại"
     process_ct "$vmid" "$name" "$status" "$lock" "$disk" "$maxdisk"
-done 3< <(jq -r '.[] | [.vmid, .name, .status, (if .lock == "" then "-" else .lock end),
-                        (.disk | floor), (.maxdisk | floor)] | @tsv' <<< "$CTS")
+# Disk cao trước: giới hạn rebuild / drain mỗi lượt dành cho container đầy nhất
+done 3< <(jq -r 'sort_by(if .maxdisk > 0 then -(.disk / .maxdisk) else 0 end) | .[]
+                 | [.vmid, .name, .status, (if .lock == "" then "-" else .lock end),
+                    (.disk | floor), (.maxdisk | floor)] | @tsv' <<< "$CTS")
 
 fill_to_max
 
