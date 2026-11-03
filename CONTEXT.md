@@ -257,17 +257,62 @@ Xem trước force update: `lxc-runner recycle --dry-run --force-update` (in lý
 
 ## 10. Quy trình release & cài
 
-1. Sửa code → commit → push `master`.
-2. `git tag vX.Y.Z && git push origin vX.Y.Z` → workflow `release-deb.yml` (ubuntu-latest, GitHub-hosted) chạy `bash -n` + `shellcheck -S error` + build → đính `lxc-runner-tools_X.Y.Z_all.deb` vào Release. Không cần upload tay.
-3. Trên Proxmox:
+Thay `VER` bằng phiên bản (vd `0.0.6.1x5.3`). Code LXC 5 runner chỉ có trên branch **`1x5`** → tag phải trỏ commit của `1x5`, raw URL dùng `/1x5/`.
+
+### A. Build `.deb` (máy dev)
+
+1. Sửa code + cập nhật file này (mục 2, mục liên quan) trong **cùng** commit → `bash -n package/lxc-runner package/lib/*.sh lxc_create_github_actions_runner.*.sh` → test giả lập nếu đổi logic recycle.
+2. `git checkout 1x5 && git commit && git push origin 1x5`.
+3. Tag đúng commit vừa push: `git tag vVER && git push origin vVER`. Workflow `release-deb.yml` (GitHub-hosted) chạy `bash -n` + `shellcheck -S error` → build → đính `lxc-runner-tools_VER_all.deb` vào Release. Không upload tay, **không** dùng file zip artifact.
+4. Kiểm tra: `gh run list --workflow release-deb.yml --limit 1` = `success`; `git ls-remote --tags origin vVER` = commit trên `1x5`; `gh release view vVER` có file `.deb`. Tag trỏ nhầm → `git tag -f vVER <commit> && git push -f origin vVER`, xóa asset cũ trên Release, chạy lại workflow.
+5. Ghi release vào mục 2 (tag → commit, workflow, asset) — ⚠️ cho tới khi cài lên host.
+
+### B. Cài trên Proxmox (Proxmox web shell, root)
+
+1. **Tải + kiểm tra gói** (thư mục `/tmp` để `_apt` đọc được, không báo `unsandboxed`):
    ```bash
    cd /tmp
-   curl -fLO https://github.com/ynguyengravity/setup-github-runner/releases/download/vX.Y.Z/lxc-runner-tools_X.Y.Z_all.deb
-   systemctl is-active lxc-runner-recycle.service   # chờ "inactive"
-   apt install ./lxc-runner-tools_X.Y.Z_all.deb      # dpkg hỏi lxc-runner.env → N (giữ bản của mình)
-   # hoặc ghi đè config bằng bản mẫu (backup trước): apt install -o Dpkg::Options::=--force-confnew ./...deb
-   lxc-runner version
+   curl -fLO https://github.com/ynguyengravity/setup-github-runner/releases/download/vVER/lxc-runner-tools_VER_all.deb
+   dpkg-deb -f lxc-runner-tools_VER_all.deb Version                 # = VER
+   dpkg-deb --fsys-tarfile lxc-runner-tools_VER_all.deb | tar -xO ./usr/lib/lxc-runner/recycle.sh | grep -c <chuỗi đặc trưng của bản mới>
    ```
+2. **Dừng timer, chờ lượt đang chạy xong** (không cài đè giữa lượt clone):
+   ```bash
+   systemctl stop lxc-runner-recycle.timer
+   systemctl is-active lxc-runner-recycle.service    # lặp tới khi "inactive" hoặc "failed"
+   fuser -v /var/lib/lxc-runner/lxc-runner.lock      # trống = không ai giữ lock
+   ```
+3. **Backup config**: `cp -p /etc/lxc-runner/lxc-runner.env /root/lxc-runner.env.bak.$(date +%Y%m%d)`
+4. **Cài**: `apt install ./lxc-runner-tools_VER_all.deb`
+   - File mẫu đổi so với bản trước → dpkg hỏi `lxc-runner.env`: chọn **N** (giữ config đang chạy); bản mẫu mới nằm ở `/etc/lxc-runner/lxc-runner.env.dpkg-dist`.
+   - Mẫu không đổi → không hỏi, config giữ nguyên.
+   - `postinst`: `chmod 600` config, `systemctl daemon-reload` (áp unit mới, vd `TimeoutStartSec`). Timer **giữ trạng thái tắt** từ bước 2.
+5. **Thêm key mới vào config** (code mặc định = tắt/hành vi cũ khi thiếu key):
+   ```bash
+   diff /etc/lxc-runner/lxc-runner.env /etc/lxc-runner/lxc-runner.env.dpkg-dist   # dòng ">" = key mới / giá trị mẫu
+   nano /etc/lxc-runner/lxc-runner.env      # chép key cần dùng; sửa xong không cần restart gì
+   rm -f /etc/lxc-runner/lxc-runner.env.dpkg-dist
+   ```
+6. **Kiểm tra**:
+   ```bash
+   lxc-runner version                                   # = VER
+   systemctl cat lxc-runner-recycle.service | grep Timeout   # drop-in tay (service.d/*.conf) ghi đè unit gói
+   lxc-runner status | head -15                         # có cột GITHUB/BUSY, không lỗi
+   lxc-runner recycle --dry-run 2>&1 | tail -30         # không ERROR / "line N:"; xem LXC nào sẽ bị xử lý
+   ```
+   Tính năng theo khung giờ (vd rebuild đêm 21-6) → chạy dry-run **trong** khung giờ đó.
+7. **Bật timer + theo dõi lượt thật đầu tiên**:
+   ```bash
+   systemctl start lxc-runner-recycle.timer
+   systemctl list-timers 'lxc-runner*' --no-pager       # NEXT = :00/:15/:30/:45 kế tiếp
+   journalctl -fu lxc-runner-recycle                    # tới dòng "Xong: rebuilt …"
+   ```
+8. **Dọn**: `rm -f /tmp/lxc-runner-tools_*.deb`; LXC lock `create` sót lại từ lượt bị giết (`pct list`): `pct unlock <id> && pct destroy <id> --purge` khi chắc không có clone nào đang chạy.
+9. **Ghi kết quả vào mục 2** (✅ + ngày giờ + bằng chứng: `lxc-runner version`, dòng journal, `status`) → commit `1x5`.
+
+### C. Quay lại bản trước
+
+Tắt timer, chờ `inactive` → tải `.deb` bản cũ → `apt install --allow-downgrades ./lxc-runner-tools_<cũ>_all.deb` → `cp -p /root/lxc-runner.env.bak.<ngày> /etc/lxc-runner/lxc-runner.env` → `lxc-runner recycle --dry-run` → bật timer. Không hạ xuống dưới `0.0.6.1x5` khi còn LXC 5 runner (bản cũ không nhận runner `<hostname>-<i>`).
 
 Vòng đời gói:
 
