@@ -312,7 +312,9 @@ pct exec $PCTID -- bash -c "export LANG=en_US.UTF-8 && \
 # Configure Docker to work properly in LXC
 log "-- Configuring Docker for LXC environment"
 pct exec $PCTID -- bash -c "mkdir -p /etc/docker"
-pct exec $PCTID -- bash -c "echo '{\"storage-driver\":\"overlay2\",\"iptables\":false}' > /etc/docker/daemon.json"
+# Không đặt "iptables":false: khi đó Docker không tạo luật MASQUERADE → container trên mạng bridge
+# (job `container:`, mạng github_network_*, docker build) không ra được internet (✅ 2026-11-06, CONTEXT.md mục 9)
+pct exec $PCTID -- bash -c "echo '{\"storage-driver\":\"overlay2\"}' > /etc/docker/daemon.json"
 
 # Create systemd override for Docker
 pct exec $PCTID -- bash -c "mkdir -p /etc/systemd/system/docker.service.d/"
@@ -329,6 +331,27 @@ pct exec $PCTID -- bash -c "systemctl stop apparmor"
 pct exec $PCTID -- bash -c "systemctl daemon-reload"
 pct exec $PCTID -- bash -c "systemctl restart docker"
 pct exec $PCTID -- bash -c "docker run --rm hello-world || echo 'Docker test failed, but continuing...'"
+
+# Container trên mạng bridge phải ra được internet (NAT). Lỗi → dừng build template.
+log "-- Checking Docker bridge networking (NAT)"
+pct exec $PCTID -- bash -c '
+    set -e
+    IMG=curlimages/curl:8.10.1
+    NET=lxc-nat-check
+    docker pull -q "$IMG" > /dev/null
+    docker network create "$NET" > /dev/null
+    trap "docker network rm $NET > /dev/null 2>&1 || true; docker rmi $IMG > /dev/null 2>&1 || true" EXIT
+    for net in bridge "$NET"; do
+        for url in https://github.com https://registry.npmjs.org; do
+            docker run --rm --network "$net" "$IMG" -fsS -m 20 --retry 2 --retry-all-errors -o /dev/null \
+                -w "   $net  %{http_code}  connect=%{time_connect}s  $url\n" "$url" ||
+                { echo "❌ Container trên mạng $net không gọi được $url (NAT?)"; exit 1; }
+        done
+    done
+    iptables -t nat -S POSTROUTING | grep -q MASQUERADE ||
+        { echo "❌ Không có luật MASQUERADE trong iptables -t nat"; exit 1; }
+    echo "✅ Docker bridge NAT OK"
+'
 
 # Install AWS CLI
 log "-- Installing AWS CLI"

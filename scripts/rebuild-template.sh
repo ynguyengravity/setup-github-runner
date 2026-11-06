@@ -75,6 +75,10 @@ pct exec "$NEW" -- bash -c '
     for i in $(seq 1 30); do systemctl is-active --quiet docker && break; sleep 2; done
     systemctl is-active --quiet docker
     docker run --rm hello-world > /dev/null
+    if grep -q "\"iptables\" *: *false" /etc/docker/daemon.json; then echo "daemon.json còn iptables:false"; exit 1; fi
+    docker run --rm curlimages/curl:8.10.1 -fsS -m 20 --retry 2 --retry-all-errors -o /dev/null \
+        -w "docker bridge -> registry.npmjs.org %{http_code}\n" https://registry.npmjs.org
+    docker rmi curlimages/curl:8.10.1 > /dev/null
     google-chrome --version; microsoft-edge --version; firefox --version
     node -v; npx playwright --version; aws --version
     ls /root/actions-runner/actions-runner-linux-x64-*.tar.gz
