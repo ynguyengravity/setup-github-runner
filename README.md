@@ -22,7 +22,7 @@ Truyền tham số: thêm sau lệnh, ví dụ `... -Path D:\ -ShowMinMB 100 -Ou
 
 | Tham số | Ý nghĩa | Mặc định |
 |---|---|---|
-| `-Path` | Thư mục/ổ cần quét (nhiều giá trị cách nhau dấu phẩy) | `C:\Users`, `ProgramData`, `Program Files` (+x86), `Windows\Temp`, `Windows\SoftwareDistribution`, và `pagefile.sys`/`hiberfil.sys`/`swapfile.sys` |
+| `-Path` | Thư mục/ổ cần quét (nhiều giá trị cách nhau dấu phẩy) | `C:\Users`, `ProgramData`, `Program Files` (+x86), `Windows\Temp`, `SoftwareDistribution`, `Installer`, `Logs`, `Panther`, mọi thư mục khác ở gốc ổ (vd. `C:\actions-runner`), `$Recycle.Bin` (khi chạy Admin), và `pagefile.sys`/`hiberfil.sys`/`swapfile.sys` |
 | `-Out` | Đường dẫn file HTML | `%LOCALAPPDATA%\Mornintor\reports\<ngày>.html` (kèm `latest.html`) |
 | `-Open` | Mở file HTML bằng Chrome sau khi quét (không thấy Chrome thì dùng trình duyệt mặc định) | tắt |
 | `-Vs` | Ngày snapshot cũ để so sánh (`yyyy-MM-dd`) | snapshot ngay trước hôm nay |
@@ -34,20 +34,43 @@ Truyền tham số: thêm sau lệnh, ví dụ `... -Path D:\ -ShowMinMB 100 -Ou
 | `-Yes` | Không hỏi xác nhận (cùng `-Clean`) | tắt |
 | `-NoScan` | Chỉ dọn, bỏ qua bước quét ổ đĩa (cùng `-Clean`) | tắt |
 | `-ShowMinMB` | Chỉ hiện thay đổi từ mức này trở lên | 50 |
-| `-KeepMinMB` | Chỉ lưu thư mục từ mức này trở lên vào snapshot | 10 |
+| `-KeepMinMB` | Chỉ lưu thư mục từ mức này trở lên vào snapshot và report. Nhỏ hơn thì chi tiết hơn, file lớn hơn | 1 |
+| `-FileMinMB` | Ghi lại từng file từ mức này trở lên (tối đa 3000 file lớn nhất) | 20 |
 | `-Workers` | Số luồng quét song song | 8 |
 
 ## File HTML có gì
 
-Một file tự chứa (CSS inline, không gọi gì ra ngoài, có dark mode):
+Một file tự chứa (CSS + JavaScript inline, không gọi gì ra ngoài, có dark mode), mở bằng bất kỳ trình duyệt hiện đại nào. Dữ liệu quét nằm trong file dưới dạng JSON, mọi thao tác lọc/sắp xếp chạy ngay trong trình duyệt.
 
-- **Tổng quan**: dung lượng trống/đã dùng của ổ và mức thay đổi so với lần quét trước; cảnh báo nếu trống < 30 GB hoặc mất > 5 GB.
-- **Thay đổi theo vùng**: cây từ vùng lớn tới thư mục con cụ thể, bấm để mở/đóng nhánh. Chỉ hiện thay đổi ≥ ngưỡng; chuỗi thư mục chỉ có một nhánh gây ra thay đổi được gộp thành một dòng.
-- **Phần không thấy trong các vùng quét**: dung lượng đã mất mà các thư mục được quét không giải thích được (restore point, thư mục không đọc được, ổ khác).
-- **Điểm tăng cụ thể nhất** / **Đã giảm**: các thư mục sâu nhất kèm gợi ý dọn (Docker/WSL, node_modules, cache npm/NuGet, Windows Update, Temp, OneDrive, ...).
-- **Thư mục lớn nhất hiện tại** (≥ 1 GB).
+**Thanh trên cùng**: ổ trống/đã dùng và mức thay đổi so với lần quét trước (đỏ = xấu), ngày quét, ô tìm kiếm (phím `/`).
 
-Lần quét đầu tiên chưa có gì để so sánh, chỉ có tổng quan và thư mục lớn nhất.
+| Tab | Nội dung |
+|---|---|
+| **Tổng quan** | Số liệu ổ đĩa; thanh phân bổ (mỗi vùng quét chiếm bao nhiêu, phần "không thấy"); điểm nóng dung lượng; cảnh báo; thư mục không đọc được; kết quả `-Clean` |
+| **Cây thư mục** | Cây đầy đủ mọi thư mục từ `-KeepMinMB` trở lên **và file lớn**, mỗi dòng có: thanh % so với thư mục cha, dung lượng, thay đổi so với lần trước, số file, ngày sửa gần nhất, nhãn gợi ý (`xoá được` / `xem lại` / `giữ`), nhãn `mới` / `đã xoá`. Bấm tiêu đề cột để sắp xếp; mũi tên bàn phím để di chuyển/mở/đóng |
+| **Thay đổi** | (khi có snapshot cũ) Điểm tăng/giảm cụ thể nhất, gồm cả file; phần tăng mà các vùng quét không giải thích được |
+| **File lớn** | Mọi file từ `-FileMinMB`: dung lượng, thư mục, ngày sửa, thay đổi; sắp xếp theo cột; nút chép đường dẫn |
+| **Loại file** | Dung lượng và số file theo đuôi (`.dll`, `.vhdx`, ...); bấm một đuôi để xem các file lớn đó |
+| **Gợi ý dọn** | Gom theo loại (cache, temp, node_modules, Docker, ...) với tổng dung lượng và nút chép lệnh `Remove-Item` từng mục hoặc cả nhóm. Lệnh chỉ được **sao chép**, không bao giờ tự chạy |
+
+Chọn một dòng trong cây để mở **panel chi tiết** bên phải: đường dẫn bấm được từng cấp, % ổ đĩa/% thư mục cha, số file, ngày sửa, thành phần lớn nhất, file lớn bên trong, phần dung lượng còn lại không liệt kê riêng, và nút sao chép đường dẫn/lệnh xoá.
+
+**Tìm kiếm** (ô trên cùng, áp dụng cho Cây, File lớn, Thay đổi, Gợi ý dọn; các điều kiện cách nhau bằng dấu cách, phải thoả tất cả):
+
+| Gõ | Nghĩa |
+|---|---|
+| `node_modules` | tên thư mục/file chứa chữ đó (từ khớp được tô vàng) |
+| `selenium driver` | nhiều từ: các từ đầu nằm trong đường dẫn, từ cuối khớp tên |
+| `!cache` | loại trừ tên chứa chữ đó |
+| `>500mb` `<10mb` | dung lượng lớn hơn / nhỏ hơn (`kb`, `mb`, `gb`, `tb`) |
+| `+100mb` `-100mb` | tăng / giảm từ 100 MB so với lần quét trước |
+| `old:90d` `new:7d` | không sửa 90 ngày / có sửa trong 7 ngày (`d` ngày, `w` tuần, `m` tháng, `y` năm) |
+| `ext:vhdx` | file có đuôi `.vhdx` |
+| `re:\.(zip\|7z)$` | biểu thức chính quy trên đường dẫn đầy đủ |
+
+Ví dụ: `>1gb old:180d` = thư mục/file trên 1 GB mà 6 tháng rồi không ai sửa. Thanh công cụ của cây còn có: lọc dung lượng tối thiểu, **Gộp chuỗi** (thư mục chỉ có một nhánh chiếm >= 90% gộp thành một dòng), bật/tắt file lớn, **Chỉ thay đổi**, và các nút mở 1 cấp / mở >= 1 GB / mở tất cả / thu gọn.
+
+Lần quét đầu tiên chưa có gì để so sánh nên không có tab **Thay đổi** và cột thay đổi.
 
 ## Dọn dẹp (`-Clean`, tắt mặc định)
 
@@ -86,12 +109,12 @@ Các lớp bảo vệ:
 ## Dữ liệu và quyền riêng tư
 
 - Script chỉ đọc kích thước thư mục. Không gửi dữ liệu đi đâu; kết nối mạng duy nhất là lúc tải `scan.ps1`.
-- Snapshot (`data\<ngày>.tsv`, 1 file/ngày, giữ 90 ngày) và report nằm trong `-StateDir`. Chạy lại cùng ngày thì ghi đè snapshot của ngày đó và so với ngày trước.
+- Snapshot (`data\<ngày>.tsv`, 1 file/ngày, giữ 90 ngày) và report nằm trong `-StateDir`. Chạy lại cùng ngày thì ghi đè snapshot của ngày đó và so với ngày trước (muốn so với một ngày cụ thể: `-Vs 2026-12-08`). Snapshot định dạng cũ (chỉ có thư mục >= 10 MB) vẫn đọc được; phần không có dữ liệu để so sánh hiện `—` thay vì số bịa ra.
 - Máy tạm thời/ephemeral (vd. runner GitHub-hosted) mất `-StateDir` sau mỗi job nên luôn là "lần đầu". Trỏ `-StateDir` tới ổ cố định nếu muốn so sánh.
 
 ## Cách quét và giới hạn
 
-- Bộ quét viết bằng C# (biên dịch bằng `Add-Type` lúc chạy), quét song song, đi qua được đường dẫn dài > 260 ký tự (`node_modules`).
+- Bộ quét viết bằng C# (biên dịch bằng `Add-Type` lúc chạy), quét song song, đi qua được đường dẫn dài > 260 ký tự (`node_modules`). Mỗi thư mục ghi lại dung lượng, số file và thời điểm sửa gần nhất của file trong đó; mỗi file lớn ghi lại dung lượng và ngày sửa; mọi file được cộng dồn theo đuôi.
 - Kích thước là **kích thước logic của file** (`Length`), không phải dung lượng cấp phát trên đĩa. Hard link (vd. `WinSxS`) bị tính nhiều lần, vì vậy mặc định không quét `C:\Windows`.
 - Không đi vào symlink/junction (như `du -x`). File OneDrive chưa tải về máy (cloud-only) bị bỏ qua vì không chiếm dung lượng.
 - Thư mục không đọc được (không có quyền) được liệt kê trong report; dung lượng của chúng rơi vào phần "không thấy".
@@ -100,6 +123,8 @@ Các lớp bảo vệ:
 
 ## Trạng thái kiểm chứng
 
-✅ Phần **quét + report HTML** đã chạy thật trên 1 máy Windows (2026-12-08): biên dịch C# được, ra snapshot và file HTML đúng; quét `C:\Users`, `ProgramData`, `Program Files` mất 545s (chưa rõ nguyên nhân chậm).
+✅ **Giao diện report** (JavaScript): chạy thử trong Chrome trên dữ liệu của snapshot thật (2659 thư mục) và dữ liệu giả lập ~15.000 thư mục: mở/đóng/sắp xếp/lọc/tìm kiếm/bàn phím/chuyển tab/màn hình hẹp, không lỗi JS; mở hoặc đóng tất cả khoảng 5 ms.
 
-⚠️ **Chưa chạy thử trên Windows**: so sánh 2 snapshot (cần chạy lần 2), mở bằng Chrome, và toàn bộ phần **`-Clean`** (xoá file, dừng/bật dịch vụ, `powercfg`). Script được viết trên macOS không có PowerShell nên các phần này chỉ mới rà soát bằng mắt. Lần đầu dùng `-Clean` trên một máy mới, hãy chạy `-Clean -DryRun -NoScan` để xem trước.
+⚠️ **Chưa chạy thử trên Windows sau lần viết lại này** (script được viết trên macOS, không có PowerShell): bộ quét C# mới (số file, ngày sửa, file lớn, đuôi file, `SetMinThreads`), ghi/đọc snapshot định dạng 2, dựng JSON, các vùng quét mặc định mới, so sánh 2 snapshot, mở bằng Chrome, và toàn bộ phần **`-Clean`**. Lần đầu dùng `-Clean` trên một máy mới, hãy chạy `-Clean -DryRun -NoScan` để xem trước. Nếu có lỗi, dán nguyên thông báo lỗi để sửa.
+
+Lần quét thật đầu tiên (2026-12-08, bản trước) mất 545 giây cho `C:\Users`, `ProgramData`, `Program Files`. Report mới in số thư mục/file và thời gian để tìm nguyên nhân chậm.

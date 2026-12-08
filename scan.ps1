@@ -7,7 +7,8 @@
 
     & ([scriptblock]::Create((irm https://raw.githubusercontent.com/ynguyengravity/setup-github-runner/win-scan/scan.ps1)))
 
-  Kết quả là 1 file HTML tự chứa (mặc định %LOCALAPPDATA%\Mornintor\reports\<ngày>.html, đường dẫn được in ra cuối cùng).
+  Kết quả là 1 file HTML tự chứa (mặc định %LOCALAPPDATA%\Mornintor\reports\<ngày>.html, đường dẫn được in ra cuối cùng):
+  cây thư mục + file lớn có tìm kiếm/lọc/sắp xếp, so sánh với lần quét trước, thống kê theo loại file, gợi ý dọn dẹp.
   Snapshot lưu cạnh đó (đổi bằng -StateDir) để lần sau so sánh.
   Chỉ đọc kích thước thư mục, không gửi dữ liệu đi đâu.
 
@@ -51,7 +52,10 @@
   Chỉ hiển thị thay đổi từ mức này trở lên (MB).
 
 .PARAMETER KeepMinMB
-  Chỉ lưu thư mục từ mức này trở lên vào snapshot (MB).
+  Chỉ lưu thư mục từ mức này trở lên vào snapshot và report (MB). Nhỏ hơn thì chi tiết hơn nhưng file lớn hơn.
+
+.PARAMETER FileMinMB
+  Ghi lại từng file từ mức này trở lên (MB) để hiện trong tab "File lớn" của report (tối đa 3000 file lớn nhất).
 
 .PARAMETER Workers
   Số luồng quét song song.
@@ -70,7 +74,8 @@ param(
     [switch]$Yes,
     [switch]$NoScan,
     [double]$ShowMinMB = 50,
-    [double]$KeepMinMB = 10,
+    [double]$KeepMinMB = 1,
+    [double]$FileMinMB = 20,
     [int]$Workers = 8
 )
 
@@ -80,37 +85,48 @@ try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false) } 
 $inv = [Globalization.CultureInfo]::InvariantCulture
 $ShowMinKb = [long]($ShowMinMB * 1024)
 $KeepMinKb = [long]($KeepMinMB * 1024)
-$MaxChildren = 8         # số thư mục con tối đa mỗi nhánh trong cây
+$FileMinKb = [long]([math]::Max($FileMinMB, 1) * 1024)
+$MaxFiles = 3000         # số file lớn tối đa ghi vào snapshot và report
 $RetentionDays = 90
 $WarnFreeGb = 30         # cảnh báo nếu ổ trống dưới mức này
 $WarnDropGb = 5          # cảnh báo nếu giảm hơn mức này so với lần trước
-$LargeMinKb = 1024 * 1024
-$LargeDepth = 4          # số cấp hiển thị (sau khi gộp chuỗi 1 nhánh)
 $HomeDir = [Environment]::GetFolderPath('UserProfile')
 
-# (regex, giải thích / gợi ý dọn) - khớp mẫu đầu tiên
+# (regex, giải thích / gợi ý, mức) - khớp mẫu đầu tiên, nên mẫu cụ thể đặt trước mẫu chung.
+# Mức: s = xoá được (tự tạo lại), r = cân nhắc (cần người quyết định), k = hệ thống, không nên xoá tay.
 $Hints = @(
-    @('\$Recycle\.Bin', 'Thùng rác - Empty Recycle Bin'),
-    @('[\\/]pagefile\.sys$|[\\/]swapfile\.sys$', 'Pagefile - Windows tự quản lý, chỉnh ở System Properties > Advanced > Performance'),
-    @('[\\/]hiberfil\.sys$', 'Hibernate - `powercfg /h off` nếu không dùng'),
-    @('[\\/]SoftwareDistribution', 'Cache Windows Update - Disk Cleanup > Windows Update Cleanup'),
-    @('[\\/]ProgramData[\\/]Package Cache', 'Package cache của installer (Visual Studio, runtime) - không nên xoá tay'),
-    @('[\\/]Docker[\\/]wsl|[\\/]\.docker|[\\/]Docker$', 'Docker Desktop/WSL - `docker system prune -a`, thu nhỏ ext4.vhdx'),
-    @('[\\/]Packages[\\/]CanonicalGroupLimited|[\\/]AppData[\\/]Local[\\/]wsl', 'WSL distro - `wsl --list -v`, xoá distro không dùng'),
-    @('[\\/]node_modules', 'node_modules - xoá ở project không dùng (npx npkill)'),
-    @('[\\/]npm-cache|[\\/]AppData[\\/]Roaming[\\/]npm|[\\/]\.npm|[\\/]\.yarn|[\\/]AppData[\\/]Local[\\/](Yarn|pnpm)|[\\/]\.pnpm-store|[\\/]\.bun', 'Cache package JS - `npm cache clean --force` / `pnpm store prune`'),
-    @('[\\/]\.nuget|[\\/]NuGet|[\\/]\.gradle|[\\/]\.m2|[\\/]\.cargo|[\\/]go[\\/]pkg|[\\/]\.pub-cache', 'Cache build/dependency - xoá được, sẽ tải lại (`dotnet nuget locals all --clear`)'),
-    @('[\\/]\.ollama|[\\/]ollama|[\\/]huggingface|[\\/]\.cache[\\/](lm-studio|torch)|[\\/]\.lmstudio', 'Model AI - xoá model không dùng'),
-    @('[\\/]CrashDumps|[\\/]Minidump|[\\/]Windows Error Reporting|[\\/]WER', 'Crash dump - xoá được'),
-    @('[\\/]Windows[\\/]Temp|[\\/]AppData[\\/]Local[\\/]Temp', 'Temp - xoá được (đóng ứng dụng trước)'),
-    @('[\\/]Microsoft[\\/]VisualStudio|[\\/]Microsoft Visual Studio|[\\/]\.vs$', 'Visual Studio - cache/component, dọn bằng Visual Studio Installer'),
-    @('[\\/]AppData[\\/](Local|Roaming)[\\/](Code|Cursor)[\\/]', 'VS Code/Cursor - CachedData, workspaceStorage xoá được'),
-    @('[\\/]AppData[\\/].*[\\/](Google[\\/]Chrome|Microsoft[\\/]Edge|BraveSoftware|Mozilla[\\/]Firefox)([\\/]|$)', 'Dữ liệu trình duyệt - clear cache/profile cũ'),
-    @('[\\/]Slack|[\\/]Microsoft[\\/]Teams|[\\/]Packages[\\/].*Teams|[\\/]discord|[\\/]Zoom', 'Cache chat/meeting app - clear cache trong app'),
-    @('[\\/]OneDrive', 'OneDrive - chuột phải > Free up space để chuyển sang online-only'),
-    @('[\\/]Downloads', 'Downloads - kiểm tra file tải về'),
-    @('[\\/]\.cache|[\\/]Caches?$|[\\/]Cache$', 'Cache ứng dụng - thường xoá được'),
-    @('[\\/]Logs?$|[\\/]Logs?[\\/]', 'Log - xoá được')
+    @('\$Recycle\.Bin', 'Thùng rác - Empty Recycle Bin', 's'),
+    @('[\\/]pagefile\.sys$|[\\/]swapfile\.sys$', 'Pagefile - Windows tự quản lý, chỉnh ở System Properties > Advanced > Performance', 'k'),
+    @('[\\/]hiberfil\.sys$', 'Hibernate - `powercfg /h off` nếu không dùng', 'r'),
+    @('[\\/]SoftwareDistribution', 'Cache Windows Update - Disk Cleanup > Windows Update Cleanup', 's'),
+    @('[\\/]ProgramData[\\/]Package Cache', 'Package cache của installer (Visual Studio, runtime) - không nên xoá tay', 'k'),
+    @('[\\/]Windows[\\/]Installer', 'Windows Installer cache - không xoá tay', 'k'),
+    @('[\\/]Docker[\\/]wsl|[\\/]\.docker|[\\/]Docker$', 'Docker Desktop/WSL - `docker system prune -a`, thu nhỏ ext4.vhdx', 'r'),
+    @('[\\/]Packages[\\/]CanonicalGroupLimited|[\\/]AppData[\\/]Local[\\/]wsl', 'WSL distro - `wsl --list -v`, xoá distro không dùng', 'r'),
+    @('[\\/]node_modules', 'node_modules - xoá ở project không dùng (npx npkill)', 'r'),
+    @('[\\/]npm-cache|[\\/]AppData[\\/]Roaming[\\/]npm|[\\/]\.npm|[\\/]\.yarn|[\\/]AppData[\\/]Local[\\/](Yarn|pnpm)|[\\/]\.pnpm-store|[\\/]\.bun', 'Cache package JS - `npm cache clean --force` / `pnpm store prune`', 's'),
+    @('[\\/]OptGuideOnDeviceModel|[\\/]optimization_guide_model_store', 'Model AI on-device của Chrome - xoá được, Chrome tự tải lại', 's'),
+    @('[\\/]Google[\\/]GoogleUpdater|[\\/]Google[\\/]Update[\\/]', 'Cache cập nhật Google (crx_cache) - xoá được', 's'),
+    @('[\\/]\.nuget|[\\/]NuGet|[\\/]\.gradle|[\\/]\.m2|[\\/]\.cargo|[\\/]\.rustup|[\\/]go[\\/]pkg|[\\/]\.pub-cache', 'Cache build/dependency - xoá được, sẽ tải lại (`dotnet nuget locals all --clear`)', 's'),
+    @('[\\/]\.ollama|[\\/]ollama|[\\/]huggingface|[\\/]\.cache[\\/](lm-studio|torch)|[\\/]\.lmstudio', 'Model AI - xoá model không dùng', 'r'),
+    @('[\\/]CrashDumps|[\\/]Minidump|[\\/]Windows Error Reporting|[\\/]WER|[\\/]Windows[\\/]Logs|[\\/]Windows[\\/]Panther', 'Crash dump / log Windows - xoá được', 's'),
+    @('[\\/]Windows[\\/]Temp|[\\/]AppData[\\/]Local[\\/]Temp', 'Temp - xoá được (đóng ứng dụng trước)', 's'),
+    @('[\\/]INetCache|[\\/]Temporary Internet Files|[\\/]Windows[\\/]WebCache', 'Cache Internet/Edge cũ - xoá được', 's'),
+    @('[\\/]Microsoft[\\/]VisualStudio|[\\/]Microsoft Visual Studio|[\\/]\.vs$', 'Visual Studio - cache/component, dọn bằng Visual Studio Installer', 'r'),
+    @('[\\/]AppData[\\/](Local|Roaming)[\\/](Code|Cursor)[\\/]|[\\/]\.vscode', 'VS Code/Cursor - CachedData, workspaceStorage, extension không dùng xoá được', 'r'),
+    @('[\\/](Code Cache|GPUCache|ShaderCache|GrShaderCache|DawnCache|Cache_Data|CacheStorage)([\\/]|$)', 'Cache trình duyệt/Electron - xoá được', 's'),
+    @('[\\/]AppData[\\/].*[\\/](Google[\\/]Chrome|Microsoft[\\/]Edge|BraveSoftware|Mozilla[\\/]Firefox)([\\/]|$)', 'Dữ liệu trình duyệt - clear cache/profile cũ', 'r'),
+    @('[\\/]Slack|[\\/]Microsoft[\\/]Teams|[\\/]Packages[\\/].*Teams|[\\/]discord|[\\/]Zoom', 'Cache chat/meeting app - clear cache trong app', 'r'),
+    @('[\\/]OneDrive', 'OneDrive - chuột phải > Free up space để chuyển sang online-only', 'r'),
+    @('[\\/]Downloads', 'Downloads - kiểm tra file tải về', 'r'),
+    @('[\\/]\.android|[\\/]Android[\\/]Sdk|[\\/]AppData[\\/]Local[\\/]Android', 'Android SDK/AVD - xoá system image, emulator không dùng', 'r'),
+    @('[\\/]miniconda|[\\/]anaconda|[\\/]\.conda|[\\/]\.?venv([\\/]|$)', 'Python env - `conda clean -a`, xoá env không dùng (tạo lại bằng pip install)', 'r'),
+    @('[\\/]Windows Kits|[\\/]Microsoft SDKs', 'Windows SDK - gỡ trong Apps & Features nếu không build ứng dụng native', 'r'),
+    @('[\\/]Windows Defender|[\\/]EdgeWebView|[\\/]Microsoft[\\/]Edge[\\/]Application|[\\/]WindowsApps', 'Thành phần hệ thống/Store - không xoá tay (gỡ trong Settings > Apps)', 'k'),
+    @('[\\/]Adobe|[\\/]steamapps|[\\/]Epic Games', 'Adobe/game - gỡ hoặc dọn cache trong ứng dụng', 'r'),
+    @('[\\/]\.git([\\/]|$)', 'Lịch sử git - `git gc --aggressive`, hoặc clone nông (--depth 1)', 'r'),
+    @('[\\/]\.cache|[\\/]Caches?$|[\\/]Cache$', 'Cache ứng dụng - thường xoá được', 's'),
+    @('[\\/]Logs?$|[\\/]Logs?[\\/]', 'Log - xoá được', 's')
 )
 
 # ---------------------------------------------------------------- bộ quét (C# để chạy song song, nhanh hơn nhiều so với Get-ChildItem)
@@ -126,9 +142,26 @@ using System.Threading.Tasks;
 
 namespace Mornintor
 {
+    // Thống kê một thư mục (cả cây con)
+    public sealed class Node
+    {
+        public long Bytes;
+        public long Files;
+        public long Newest;   // giây Unix (UTC) của file sửa gần nhất trong cây con
+    }
+
+    public sealed class BigFile
+    {
+        public string FullPath;
+        public long Bytes;
+        public long Mtime;    // giây Unix (UTC)
+    }
+
     public class Scan
     {
         const int SplitDepth = 4;   // tách song song tới độ sâu này, sâu hơn thì quét tuần tự
+        const int MaxExts = 3000;           // số đuôi file khác nhau tối đa mỗi luồng (chặn tên file lạ làm phình bộ nhớ)
+        const int MaxBigFiles = 200000;
         // OFFLINE | RECALL_ON_OPEN | RECALL_ON_DATA_ACCESS
         const FileAttributes CloudOnly = (FileAttributes)(0x1000 | 0x40000 | 0x400000);
         const uint TagSymlink = 0xA000000C;
@@ -159,13 +192,27 @@ namespace Mornintor
 
         static readonly IntPtr InvalidHandle = new IntPtr(-1);
 
+        struct Stat
+        {
+            public long Bytes;
+            public long Files;
+            public long Newest;
+        }
+
         readonly string[] roots;
         readonly long keepMinBytes;
+        readonly long bigFileMinBytes;
         readonly int workers;
         // trên Windows dùng \\?\ để đi qua đường dẫn dài hơn 260 ký tự (node_modules)
         readonly string prefix = Path.DirectorySeparatorChar == '\\' ? @"\\?\" : "";
+        // đuôi file: mỗi luồng gom riêng (không khoá), gộp lại sau khi quét xong
+        readonly List<Dictionary<string, long[]>> extParts = new List<Dictionary<string, long[]>>();
+        readonly ThreadLocal<Dictionary<string, long[]>> extLocal;
+        long bigCount;
 
-        public readonly ConcurrentDictionary<string, long> Dirs = new ConcurrentDictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        public readonly ConcurrentDictionary<string, Node> Dirs = new ConcurrentDictionary<string, Node>(StringComparer.OrdinalIgnoreCase);
+        public readonly ConcurrentBag<BigFile> BigFiles = new ConcurrentBag<BigFile>();
+        public readonly Dictionary<string, long[]> Exts = new Dictionary<string, long[]>(StringComparer.OrdinalIgnoreCase);   // đuôi -> { byte, số file }; đọc sau khi Done
         public readonly ConcurrentBag<string> Denied = new ConcurrentBag<string>();
         public long DirCount;
         public long FileCount;
@@ -174,15 +221,28 @@ namespace Mornintor
         public volatile bool Cancel;
         public string Error;
 
-        public Scan(string[] roots, long keepMinBytes, int workers)
+        public Scan(string[] roots, long keepMinBytes, long bigFileMinBytes, int workers)
         {
             this.roots = roots;
             this.keepMinBytes = keepMinBytes;
+            this.bigFileMinBytes = bigFileMinBytes;
             this.workers = workers < 1 ? 1 : workers;
+            this.extLocal = new ThreadLocal<Dictionary<string, long[]>>(NewExtPart);
+        }
+
+        Dictionary<string, long[]> NewExtPart()
+        {
+            Dictionary<string, long[]> part = new Dictionary<string, long[]>(StringComparer.OrdinalIgnoreCase);
+            lock (extParts) { extParts.Add(part); }
+            return part;
         }
 
         public void Start()
         {
+            // quét là việc chờ ổ đĩa: máy ít core mà luồng nền mở chậm thì quét rất lâu
+            int w, io;
+            ThreadPool.GetMinThreads(out w, out io);
+            if (w < workers + 4) ThreadPool.SetMinThreads(workers + 4, io);
             Task.Factory.StartNew(new Action(Run), TaskCreationOptions.LongRunning);
         }
 
@@ -192,6 +252,7 @@ namespace Mornintor
             {
                 Parallel.ForEach(roots, new ParallelOptions { MaxDegreeOfParallelism = workers },
                     root => { Walk(prefix + root, 0); });
+                MergeExts();
             }
             catch (Exception ex)
             {
@@ -200,6 +261,27 @@ namespace Mornintor
             finally
             {
                 Done = true;
+            }
+        }
+
+        void MergeExts()
+        {
+            lock (extParts)
+            {
+                foreach (Dictionary<string, long[]> part in extParts)
+                {
+                    foreach (KeyValuePair<string, long[]> kv in part)
+                    {
+                        long[] v;
+                        if (!Exts.TryGetValue(kv.Key, out v))
+                        {
+                            v = new long[2];
+                            Exts[kv.Key] = v;
+                        }
+                        v[0] += kv.Value[0];
+                        v[1] += kv.Value[1];
+                    }
+                }
             }
         }
 
@@ -227,14 +309,64 @@ namespace Mornintor
             }
         }
 
-        // Trả về tổng số byte của thư mục. Thư mục >= keepMinBytes (và root) được ghi vào Dirs.
-        long Walk(string dir, int depth)
+        // thời điểm sửa (giây Unix, UTC); 0 nếu không đọc được
+        static long Unix(FileSystemInfo e)
         {
-            if (Cancel) return 0;
+            try
+            {
+                long s = (e.LastWriteTimeUtc.Ticks - 621355968000000000L) / 10000000L;
+                return s < 0 ? 0 : s;
+            }
+            catch (Exception)
+            {
+                return 0;
+            }
+        }
+
+        static void AddExt(Dictionary<string, long[]> d, string name, long len)
+        {
+            string ext = "";
+            int dot = name.LastIndexOf('.');
+            if (dot >= 0 && name.Length - dot <= 12)
+            {
+                ext = name.Substring(dot);
+                if (ext.IndexOf(' ') >= 0) ext = "";
+            }
+            long[] v;
+            if (!d.TryGetValue(ext, out v))
+            {
+                if (d.Count >= MaxExts)
+                {
+                    ext = "~";
+                    if (!d.TryGetValue(ext, out v)) { v = new long[2]; d[ext] = v; }
+                }
+                else
+                {
+                    v = new long[2];
+                    d[ext] = v;
+                }
+            }
+            v[0] += len;
+            v[1]++;
+        }
+
+        static void Merge(ref Stat to, Stat from)
+        {
+            to.Bytes += from.Bytes;
+            to.Files += from.Files;
+            if (from.Newest > to.Newest) to.Newest = from.Newest;
+        }
+
+        // Trả về thống kê của cả cây thư mục. Thư mục >= keepMinBytes (và root) được ghi vào Dirs,
+        // file >= bigFileMinBytes được ghi vào BigFiles.
+        Stat Walk(string dir, int depth)
+        {
+            Stat st = new Stat();
+            if (Cancel) return st;
             Interlocked.Increment(ref DirCount);
             if (depth <= 3) Current = Key(dir);
-            long total = 0;
             long files = 0;
+            Dictionary<string, long[]> exts = null;
             List<string> subs = new List<string>();
             try
             {
@@ -249,9 +381,23 @@ namespace Mornintor
                     }
                     else if ((a & CloudOnly) == 0)
                     {
-                        files++;
-                        try { total += ((FileInfo)e).Length; }
+                        long len = 0;
+                        try { len = ((FileInfo)e).Length; }
                         catch (IOException) { }
+                        long mt = Unix(e);
+                        files++;
+                        st.Bytes += len;
+                        if (mt > st.Newest) st.Newest = mt;
+                        if (exts == null) exts = extLocal.Value;
+                        AddExt(exts, e.Name, len);
+                        if (len >= bigFileMinBytes && Interlocked.Increment(ref bigCount) <= MaxBigFiles)
+                        {
+                            BigFile bf = new BigFile();
+                            bf.FullPath = Key(e.FullName);
+                            bf.Bytes = len;
+                            bf.Mtime = mt;
+                            BigFiles.Add(bf);
+                        }
                     }
                 }
             }
@@ -260,21 +406,29 @@ namespace Mornintor
             catch (IOException) { }   // thư mục biến mất giữa chừng, đường dẫn quá dài...
 
             Interlocked.Add(ref FileCount, files);
+            st.Files = files;
 
             if (depth < SplitDepth && subs.Count > 1)
             {
-                long[] sizes = new long[subs.Count];
+                Stat[] sub = new Stat[subs.Count];
                 Parallel.For(0, subs.Count, new ParallelOptions { MaxDegreeOfParallelism = workers },
-                    idx => { sizes[idx] = Walk(subs[idx], depth + 1); });
-                for (int j = 0; j < sizes.Length; j++) total += sizes[j];
+                    idx => { sub[idx] = Walk(subs[idx], depth + 1); });
+                for (int j = 0; j < sub.Length; j++) Merge(ref st, sub[j]);
             }
             else
             {
-                foreach (string s in subs) total += Walk(s, depth + 1);
+                foreach (string s in subs) Merge(ref st, Walk(s, depth + 1));
             }
 
-            if (total >= keepMinBytes || depth == 0) Dirs[Key(dir)] = total;
-            return total;
+            if (st.Bytes >= keepMinBytes || depth == 0)
+            {
+                Node node = new Node();
+                node.Bytes = st.Bytes;
+                node.Files = st.Files;
+                node.Newest = st.Newest;
+                Dirs[Key(dir)] = node;
+            }
+            return st;
         }
     }
 
@@ -393,20 +547,6 @@ function Format-DeltaKb([long]$kb) {
     return '-' + (Format-Kb $kb)
 }
 
-function Get-Pretty([string]$p) {
-    if ($HomeDir -and ($p -eq $HomeDir -or $p.StartsWith($HomeDir + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase))) {
-        return '~' + $p.Substring($HomeDir.Length)
-    }
-    return $p
-}
-
-function Get-Hint([string]$p) {
-    foreach ($h in $Hints) {
-        if ($p -match $h[0]) { return $h[1] }
-    }
-    return ''
-}
-
 function Resolve-Root([string]$p) {
     $full = [IO.Path]::GetFullPath($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($p))
     $root = [IO.Path]::GetPathRoot($full)
@@ -414,16 +554,9 @@ function Resolve-Root([string]$p) {
     return $full
 }
 
-function Test-SameDrive([string]$p, [string]$drive) {
-    return ([IO.Path]::GetPathRoot($p) -ieq $drive)
-}
-
-function Add-Child($map, [string]$parent, [string]$child) {
-    if (-not $map.ContainsKey($parent)) { $map[$parent] = New-Object 'System.Collections.Generic.List[string]' }
-    $map[$parent].Add($child)
-}
-
-# ---------------------------------------------------------------- snapshot (TSV: dòng '#key=value' rồi 'KB<tab>đường dẫn')
+# ---------------------------------------------------------------- snapshot (TSV)
+# Định dạng 2: dòng '#key=value', rồi 'D<tab>KB<tab>số file<tab>mtime<tab>đường dẫn' (thư mục) và 'F<tab>KB<tab>mtime<tab>đường dẫn' (file lớn).
+# Định dạng 1 (bản cũ) chỉ có 'KB<tab>đường dẫn' cho thư mục; vẫn đọc được để so sánh.
 function Get-SnapshotDates([string]$dataDir) {
     if (-not (Test-Path -LiteralPath $dataDir)) { return @() }
     return @(Get-ChildItem -LiteralPath $dataDir -Filter '*.tsv' | ForEach-Object { $_.BaseName } | Sort-Object)
@@ -431,7 +564,7 @@ function Get-SnapshotDates([string]$dataDir) {
 
 function Save-Snapshot($snap, [string]$file) {
     $lines = New-Object 'System.Collections.Generic.List[string]'
-    $lines.Add('#mornintor-win=1')
+    $lines.Add('#mornintor-win=2')
     $lines.Add('#time=' + $snap.Time)
     $lines.Add('#seconds=' + $snap.Seconds)
     $lines.Add('#drive=' + $snap.Drive)
@@ -439,67 +572,59 @@ function Save-Snapshot($snap, [string]$file) {
     $lines.Add('#free_kb=' + $snap.FreeKb)
     $lines.Add('#used_kb=' + $snap.UsedKb)
     $lines.Add('#roots=' + ($snap.Roots -join '|'))
-    foreach ($kv in $snap.Dirs.GetEnumerator()) { $lines.Add(([string]$kv.Value) + "`t" + $kv.Key) }
+    $lines.Add('#keep_min_kb=' + $snap.KeepMinKb)
+    $lines.Add('#file_min_kb=' + $snap.FileMinKb)
+    foreach ($kv in $snap.Dirs.GetEnumerator()) {
+        $v = $kv.Value
+        $lines.Add('D' + "`t" + $v[0] + "`t" + $v[1] + "`t" + $v[2] + "`t" + $kv.Key)
+    }
+    foreach ($kv in $snap.Files.GetEnumerator()) {
+        $v = $kv.Value
+        $lines.Add('F' + "`t" + $v[0] + "`t" + $v[1] + "`t" + $kv.Key)
+    }
     [IO.File]::WriteAllLines($file, $lines, (New-Object System.Text.UTF8Encoding($false)))
 }
 
 function Read-Snapshot([string]$file, [string]$date) {
     $dirs = @{}
+    $files = @{}
     $meta = @{}
+    $tab = [char[]]@("`t")
     foreach ($line in [IO.File]::ReadAllLines($file)) {
+        if ($line.Length -eq 0) { continue }
         if ($line.StartsWith('#')) {
             $i = $line.IndexOf('=')
             if ($i -gt 0) { $meta[$line.Substring(1, $i - 1)] = $line.Substring($i + 1) }
+        } elseif ($line.StartsWith("D`t")) {
+            $p = $line.Split($tab, 5)
+            if ($p.Count -eq 5) { $dirs[$p[4]] = [long[]]@([long]$p[1], [long]$p[2], [long]$p[3]) }
+        } elseif ($line.StartsWith("F`t")) {
+            $p = $line.Split($tab, 4)
+            if ($p.Count -eq 4) { $files[$p[3]] = [long[]]@([long]$p[1], [long]$p[2]) }
         } else {
             $i = $line.IndexOf("`t")
-            if ($i -gt 0) { $dirs[$line.Substring($i + 1)] = [long]$line.Substring(0, $i) }
+            if ($i -gt 0) { $dirs[$line.Substring($i + 1)] = [long[]]@([long]$line.Substring(0, $i), 0, 0) }
         }
     }
+    $keep = 10240L   # snapshot cũ không ghi ngưỡng: bản đầu tiên dùng 10 MB
+    if ($meta.ContainsKey('keep_min_kb')) { $keep = [long]$meta['keep_min_kb'] }
+    $fileMin = 0L
+    if ($meta.ContainsKey('file_min_kb')) { $fileMin = [long]$meta['file_min_kb'] }
     return [pscustomobject]@{
-        Date    = $date
-        Time    = $meta['time']
-        Seconds = [int]$meta['seconds']
-        Drive   = $meta['drive']
-        TotalKb = [long]$meta['total_kb']
-        FreeKb  = [long]$meta['free_kb']
-        UsedKb  = [long]$meta['used_kb']
-        Roots   = [string[]]@($meta['roots'] -split '\|')
-        Dirs    = $dirs
-        Denied  = [string[]]@()
+        Date      = $date
+        Time      = $meta['time']
+        Seconds   = [int]$meta['seconds']
+        Drive     = $meta['drive']
+        TotalKb   = [long]$meta['total_kb']
+        FreeKb    = [long]$meta['free_kb']
+        UsedKb    = [long]$meta['used_kb']
+        Roots     = [string[]]@($meta['roots'] -split '\|')
+        Dirs      = $dirs
+        Files     = $files
+        KeepMinKb = $keep
+        FileMinKb = $fileMin
+        HasFiles  = $meta.ContainsKey('file_min_kb')
     }
-}
-
-# ---------------------------------------------------------------- so sánh 2 snapshot
-function New-Diff($old, $new, [long]$minKb) {
-    $d = @{}
-    $children = @{}
-    foreach ($p in (@($old.Dirs.Keys) + @($new.Dirs.Keys))) {
-        if ($d.ContainsKey($p)) { continue }
-        $o = 0L; $n = 0L
-        if ($old.Dirs.ContainsKey($p)) { $o = $old.Dirs[$p] }
-        if ($new.Dirs.ContainsKey($p)) { $n = $new.Dirs[$p] }
-        $d[$p] = [long]($n - $o)
-        $par = [IO.Path]::GetDirectoryName($p)
-        if ($par -and $par -ne $p) { Add-Child $children $par $p }
-    }
-    return [pscustomobject]@{ Old = $old.Dirs; New = $new.Dirs; D = $d; Children = $children; MinKb = $minKb }
-}
-
-# các thư mục con có thay đổi >= ngưỡng, nhiều nhất trước
-function Get-SigKids($df, [string]$p) {
-    if (-not $df.Children.ContainsKey($p)) { return @() }
-    return @($df.Children[$p] |
-        Where-Object { $_ -ne $p -and [math]::Abs($df.D[$_]) -ge $df.MinKb } |
-        Sort-Object { [math]::Abs($df.D[$_]) } -Descending)
-}
-
-function Get-SizeStr($df, [string]$p) {
-    $small = '<' + (Format-Kb $KeepMinKb)
-    $o = $small
-    $n = $small
-    if ($df.Old.ContainsKey($p)) { $o = Format-Kb ($df.Old[$p]) }
-    if ($df.New.ContainsKey($p)) { $n = Format-Kb ($df.New[$p]) } elseif ($df.Old.ContainsKey($p)) { $n = $small + ' hoặc đã xoá' }
-    return $o + ' → ' + $n
 }
 
 # ---------------------------------------------------------------- report HTML (1 file tự chứa, không gọi tài nguyên ngoài)
@@ -507,206 +632,1112 @@ function Get-Html([string]$s) {
     return [Net.WebUtility]::HtmlEncode($s)
 }
 
-# $goodUp: tăng là tốt (vd. dung lượng trống). Mặc định tăng là xấu (thư mục phình ra).
-function Get-DeltaHtml([long]$kb, [bool]$goodUp = $false) {
-    $cls = 'zero'
-    if ($kb -ne 0) {
-        if (($kb -gt 0) -eq $goodUp) { $cls = 'good' } else { $cls = 'bad' }
+# chuỗi JSON: thoát \ " ký tự điều khiển, và < > & để chuỗi nhúng trong <script> không bị cắt ngang
+function ConvertTo-JsStr([string]$s) {
+    $r = $s.Replace('\', '\\').Replace('"', '\"')
+    if ($r -match '[\u0000-\u001f<>&  ]') {
+        $r = [regex]::Replace($r, '[\u0000-\u001f<>&  ]', { param($m) '\u{0:x4}' -f [int][char]$m.Value })
     }
-    return ('<span class="delta ' + $cls + '">' + (Get-Html (Format-DeltaKb $kb)) + '</span>')
+    return '"' + $r + '"'
 }
 
-function Get-LineHtml([string]$lead, [string]$label, [string]$size, [string]$hint) {
-    $h = $lead + ' <code>' + (Get-Html $label) + '</code>'
-    if ($size) { $h += ' <span class="size">' + (Get-Html $size) + '</span>' }
-    if ($hint) { $h += ' <span class="hint">' + ((Get-Html $hint) -replace '`([^`]+)`', '<code>$1</code>') + '</span>' }
-    return $h
+# đường dẫn dùng '/' trong JSON (tên file Windows không chứa '/', nên không mất thông tin và đỡ phải thoát dấu '\')
+function ConvertTo-JsPath([string]$p) {
+    return ConvertTo-JsStr ($p.Replace('\', '/'))
 }
 
-function Add-Tree($df, [string]$p, $buf, [int]$depth, [string]$parent) {
-    # gộp chuỗi thư mục chỉ có 1 nhánh con chiếm >=90% thay đổi
-    while ($true) {
-        $kids = @(Get-SigKids $df $p)
-        if ($kids.Count -eq 1) {
-            $k = $kids[0]
-            $dk = $df.D[$k]
-            $dp = $df.D[$p]
-            if ([math]::Sign($dk) -eq [math]::Sign($dp) -and [math]::Abs($dk) -ge 0.9 * [math]::Abs($dp)) { $p = $k; continue }
-        }
-        break
+function Test-UnderRoot([string]$p, [string[]]$rootList) {
+    foreach ($r in $rootList) {
+        if ($p.Equals($r, [StringComparison]::OrdinalIgnoreCase)) { return $true }
+        if ($p.StartsWith($r.TrimEnd([char]'\') + '\', [StringComparison]::OrdinalIgnoreCase)) { return $true }
     }
-    if ($parent) { $label = $p.Substring($parent.Length).TrimStart([char[]]'\/') } else { $label = Get-Pretty $p }
-    $line = Get-LineHtml (Get-DeltaHtml ($df.D[$p])) $label (Get-SizeStr $df $p) (Get-Hint $p)
-    if ($kids.Count -eq 0) {
-        $buf.Add('<li>' + $line + '</li>')
-        return
-    }
-    $openAttr = ''
-    if ($depth -lt 2) { $openAttr = ' open' }
-    $buf.Add('<li><details' + $openAttr + '><summary>' + $line + '</summary><ul>')
-    for ($i = 0; $i -lt [math]::Min($kids.Count, $MaxChildren); $i++) {
-        Add-Tree $df ($kids[$i]) $buf ($depth + 1) $p
-    }
-    if ($kids.Count -gt $MaxChildren) {
-        $rest = 0L
-        foreach ($k in $kids[$MaxChildren..($kids.Count - 1)]) { $rest += $df.D[$k] }
-        $buf.Add('<li class="more">... ' + ($kids.Count - $MaxChildren) + ' thư mục khác (' + (Get-DeltaHtml $rest) + ')</li>')
-    }
-    $buf.Add('</ul></details></li>')
+    return $false
 }
 
-function Add-LargestNode($new, $children, [string]$p, [int]$level, $buf, [string]$parent) {
-    # gộp chuỗi thư mục chỉ có 1 nhánh con chiếm >=90% dung lượng
-    while ($true) {
-        $kids = @()
-        if ($children.ContainsKey($p)) {
-            $kids = @($children[$p] |
-                Where-Object { $_ -ne $p -and $new.Dirs[$_] -ge $LargeMinKb } |
-                Sort-Object { $new.Dirs[$_] } -Descending)
-        }
-        if ($kids.Count -eq 1 -and $new.Dirs[$kids[0]] -ge 0.9 * $new.Dirs[$p]) { $p = $kids[0]; continue }
-        break
-    }
-    if ($parent) { $label = $p.Substring($parent.Length).TrimStart([char[]]'\/') } else { $label = Get-Pretty $p }
-    $lead = '<span class="big">' + (Get-Html (Format-Kb ($new.Dirs[$p]))) + '</span>'
-    $line = Get-LineHtml $lead $label '' (Get-Hint $p)
-    if ($level -ge $LargeDepth) { $kids = @() }
-    if ($kids.Count -eq 0) {
-        $buf.Add('<li>' + $line + '</li>')
-        return
-    }
-    $buf.Add('<li><details open><summary>' + $line + '</summary><ul>')
-    foreach ($k in ($kids | Select-Object -First $MaxChildren)) { Add-LargestNode $new $children $k ($level + 1) $buf $p }
-    $buf.Add('</ul></details></li>')
-}
-
+# CSS cho trang chỉ có kết quả dọn dẹp (-NoScan). Report đầy đủ có CSS riêng trong $HtmlApp.
 $HtmlCss = @'
-:root{--bg:#fafaf9;--fg:#1c1917;--muted:#78716c;--card:#fff;--line:#e7e5e4;--code:#f5f5f4;--bad:#b91c1c;--good:#15803d;--warn-bg:#fef3c7;--warn-fg:#92400e}
-@media (prefers-color-scheme:dark){:root{--bg:#171412;--fg:#f5f5f4;--muted:#a8a29e;--card:#201c1a;--line:#3a3532;--code:#2a2523;--bad:#f87171;--good:#4ade80;--warn-bg:#3b2f10;--warn-fg:#fcd34d}}
+:root{--bg:#fafaf9;--fg:#1c1917;--muted:#78716c;--card:#fff;--line:#e7e5e4}
+@media (prefers-color-scheme:dark){:root{--bg:#171412;--fg:#f5f5f4;--muted:#a8a29e;--card:#201c1a;--line:#3a3532}}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,"Segoe UI",sans-serif}
 main{max-width:1000px;margin:0 auto;padding:24px 16px 48px}
 h1{font-size:22px;margin:0 0 4px}
 h2{font-size:17px;margin:32px 0 8px;padding-bottom:6px;border-bottom:1px solid var(--line)}
-code{background:var(--code);padding:1px 5px;border-radius:4px;font:13px Consolas,"Cascadia Mono",monospace;word-break:break-all}
-.meta{color:var(--muted);font-size:13px;margin:4px 0}
-.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;margin:16px 0}
-.card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px 16px}
-.card .k{color:var(--muted);font-size:13px}
-.card .v{font-size:26px;font-weight:600}
-.card .s{color:var(--muted);font-size:13px}
-.warn{background:var(--warn-bg);color:var(--warn-fg);border-radius:8px;padding:8px 12px;margin:8px 0}
-.note{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px 12px;margin:12px 0;font-size:13px}
-.delta{font-weight:600;white-space:nowrap}
-.delta.bad{color:var(--bad)}
-.delta.good{color:var(--good)}
-.delta.zero{color:var(--muted)}
-.big{font-weight:600;white-space:nowrap}
-.size{color:var(--muted);font-size:13px}
 .hint{color:var(--muted);font-size:13px;font-style:italic}
-ul{list-style:none;margin:0;padding-left:20px}
-ul.tree{padding-left:0}
-li{padding:2px 0}
-li.more{color:var(--muted);font-size:13px}
-summary{cursor:pointer}
 table{border-collapse:collapse;width:100%;font-size:14px}
 th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:top}
 th{color:var(--muted);font-weight:500}
 '@
 
-function Build-Html($new, $old, $cr) {
-    $B = New-Object 'System.Collections.Generic.List[string]'
+# Report đầy đủ: 1 trang JavaScript tự chứa. Dữ liệu nhúng dạng JSON ở chỗ __DATA__, tiêu đề ở __TITLE__.
+$HtmlApp = @'
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>__TITLE__</title>
+<style>
+:root{--bg:#fafaf9;--fg:#1c1917;--muted:#78716c;--card:#fff;--line:#e7e5e4;--code:#f5f5f4;--bad:#b91c1c;--good:#15803d;--accent:#2563eb;--sel:#dbeafe;--hover:#f5f5f4;--hit:#fde68a;--warn-bg:#fef3c7;--warn-fg:#92400e;--lv-s:#15803d;--lv-r:#b45309;--lv-k:#6b7280;--bar:#93c5fd;--c0:#4e79a7;--c1:#f28e2b;--c2:#e15759;--c3:#76b7b2;--c4:#59a14f;--c5:#edc948;--c6:#b07aa1;--c7:#ff9da7;--c8:#9c755f;--cx:#bab0ac}
+@media (prefers-color-scheme:dark){:root{--bg:#171412;--fg:#f5f5f4;--muted:#a8a29e;--card:#201c1a;--line:#3a3532;--code:#2a2523;--bad:#f87171;--good:#4ade80;--accent:#60a5fa;--sel:#1e3a5f;--hover:#2a2523;--hit:#854d0e;--warn-bg:#3b2f10;--warn-fg:#fcd34d;--lv-s:#4ade80;--lv-r:#fbbf24;--lv-k:#9ca3af;--bar:#2f5d8f}}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.45 system-ui,"Segoe UI",sans-serif}
+code{background:var(--code);padding:1px 5px;border-radius:4px;font:12.5px Consolas,"Cascadia Mono",monospace;word-break:break-all}
+button,select,input{font:inherit;color:inherit}
+button{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:3px 10px;cursor:pointer}
+button:hover{background:var(--hover)}
+button.link{border:0;background:none;padding:0;color:var(--accent);text-align:left;cursor:pointer}
+button.link:hover{text-decoration:underline;background:none}
+select{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:3px 6px}
+.mut{color:var(--muted)}
+#app{display:flex;flex-direction:column;height:100%}
+#top{flex:none;border-bottom:1px solid var(--line);background:var(--card);padding:8px 16px 0}
+.line1{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 16px}
+h1{font-size:17px;margin:0}
+#chips{display:flex;flex-wrap:wrap;gap:4px 14px;color:var(--muted);font-size:13px}
+#chips b{color:var(--fg)}
+.line2{display:flex;flex-wrap:wrap;align-items:center;gap:6px 16px;margin-top:6px}
+#tabs{display:flex;flex-wrap:wrap;gap:2px}
+#tabs button{border:0;border-bottom:2px solid transparent;border-radius:0;background:none;padding:6px 12px;color:var(--muted)}
+#tabs button.on{color:var(--fg);border-bottom-color:var(--accent);font-weight:600}
+#tabs button:hover{color:var(--fg)}
+.search{display:flex;gap:4px;flex:1;min-width:260px;max-width:640px;margin-left:auto;padding-bottom:4px}
+.search input{flex:1;min-width:0;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:5px 10px}
+.search input:focus{outline:2px solid var(--accent);outline-offset:-1px}
+.qerr{color:var(--bad);font-size:12px;padding:2px 0 4px}
+.qhelp{font-size:13px;padding:6px 0 10px}
+.qhelp table{border-collapse:collapse}
+.qhelp td{padding:2px 14px 2px 0;vertical-align:top}
+.tab{flex:1;min-height:0;overflow:auto;padding:12px 16px 32px}
+#tab-tree{display:flex;flex-direction:column;padding-bottom:12px;overflow:hidden}
+.tools{flex:none;display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;padding-bottom:8px;font-size:13px}
+.tools label{display:inline-flex;align-items:center;gap:4px;cursor:pointer;white-space:nowrap}
+.tools .sep{width:1px;height:18px;background:var(--line)}
+.tools .info{margin-left:auto;color:var(--muted)}
+.split{flex:1;min-height:0;display:flex;gap:12px}
+.treewrap{flex:1;min-width:0;display:flex;flex-direction:column;border:1px solid var(--line);border-radius:8px;background:var(--card);overflow:hidden}
+#vp{flex:1;min-height:0;overflow:auto;position:relative;outline:none}
+#sizer{position:relative}
+#win{position:absolute;left:0;right:0;top:0}
+#empty{padding:24px;color:var(--muted)}
+#detail{flex:none;width:340px;overflow:auto;border:1px solid var(--line);border-radius:8px;background:var(--card);padding:12px 14px;font-size:13px}
+#detail h3{font-size:14px;margin:0 0 6px;word-break:break-all}
+#detail h4{font-size:12px;margin:14px 0 4px;color:var(--muted);font-weight:600;text-transform:uppercase;letter-spacing:.03em}
+#detail .crumbs{margin:0 0 8px;line-height:1.7}
+#detail .crumbs button{padding:0 2px}
+#detail dl{display:grid;grid-template-columns:auto 1fr;gap:2px 12px;margin:6px 0}
+#detail dt{color:var(--muted)}
+#detail dd{margin:0}
+#detail .acts{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0}
+.kid{display:grid;grid-template-columns:1fr 64px;gap:0 8px;align-items:center;padding:1px 0}
+.kid .nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.kid .bar2{grid-column:1/3;height:3px;background:var(--line);border-radius:2px;overflow:hidden;margin-bottom:3px}
+.kid .bar2 i{display:block;height:100%;background:var(--bar)}
+.row{display:grid;grid-template-columns:minmax(180px,1fr) 128px 96px 92px 74px 108px;align-items:center;height:28px;padding:0 8px;white-space:nowrap}
+.nodelta .row{grid-template-columns:minmax(180px,1fr) 128px 96px 74px 108px}
+.row>div{overflow:hidden;text-overflow:ellipsis;padding-right:8px}
+.row.head{background:var(--code);color:var(--muted);font-size:12px;border-bottom:1px solid var(--line);flex:none;padding-right:20px}
+.row.head div{cursor:pointer;user-select:none}
+.row.head div:hover{color:var(--fg)}
+.row.head .on{color:var(--fg);font-weight:600}
+.c-sz,.c-d,.c-f,.c-m,.head .c-bar{text-align:right}
+.body .row:hover{background:var(--hover)}
+.body .row.sel{background:var(--sel)}
+.c-nm{display:flex;align-items:center;gap:4px;min-width:0}
+.c-nm .lbl{overflow:hidden;text-overflow:ellipsis}
+.tg{flex:none;width:16px;text-align:center;color:var(--muted);cursor:pointer;font-size:11px}
+.ic{flex:none;font-size:13px}
+.c-bar{display:flex;align-items:center;gap:6px}
+.c-bar .bar{flex:1;height:6px;background:var(--line);border-radius:3px;overflow:hidden}
+.c-bar .bar i{display:block;height:100%;background:var(--bar)}
+.c-bar .pc{width:30px;text-align:right;color:var(--muted);font-size:12px}
+mark{background:var(--hit);color:inherit;border-radius:2px}
+.tag{flex:none;white-space:nowrap;font-size:11px;padding:0 6px;border-radius:9px;border:1px solid currentColor;line-height:16px}
+.lv-s{color:var(--lv-s)}.lv-r{color:var(--lv-r)}.lv-k{color:var(--lv-k)}
+.t-new{color:var(--bad)}.t-gone{color:var(--good)}
+.gone .lbl{text-decoration:line-through;color:var(--muted)}
+.d{font-weight:600;white-space:nowrap}
+.d.bad{color:var(--bad)}.d.good{color:var(--good)}.d.zero{color:var(--muted);font-weight:400}
+.stale{color:var(--muted)}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px;margin:0 0 14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10px 14px}
+.card .k{color:var(--muted);font-size:12px}
+.card .v{font-size:22px;font-weight:600}
+.card .s{color:var(--muted);font-size:12px}
+.warn{background:var(--warn-bg);color:var(--warn-fg);border-radius:8px;padding:8px 12px;margin:8px 0}
+.note{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px 12px;margin:10px 0;font-size:13px}
+h2{font-size:15px;margin:22px 0 8px;padding-bottom:5px;border-bottom:1px solid var(--line)}
+h2:first-child{margin-top:0}
+.comp{display:flex;height:22px;border-radius:6px;overflow:hidden;background:var(--line);margin:8px 0}
+.comp i{display:block;height:100%;cursor:pointer;min-width:1px}
+.legend{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:2px 16px;font-size:13px}
+.legend .sw{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px}
+table{border-collapse:collapse;width:100%;font-size:13px}
+th,td{text-align:left;padding:5px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--muted);font-weight:500;white-space:nowrap}
+th.s{cursor:pointer;user-select:none}
+th.s:hover{color:var(--fg)}
+th.on{color:var(--fg);font-weight:600}
+td.n,th.n{text-align:right;white-space:nowrap}
+td.p{word-break:break-all}
+.hint{color:var(--muted);font-size:12px;font-style:italic}
+.grp{background:var(--card);border:1px solid var(--line);border-radius:8px;margin:8px 0}
+.grp>summary{cursor:pointer;padding:8px 12px;display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 12px}
+.grp>summary b{font-size:15px}
+.grp .body2{padding:0 12px 10px}
+.grp table{table-layout:fixed}
+.grp td:nth-child(1){width:92px}
+.grp td:nth-child(3){width:120px}
+.grp td:nth-child(4){width:150px}
+.bar3{display:inline-block;width:80px;height:6px;background:var(--line);border-radius:3px;vertical-align:middle;overflow:hidden}
+.bar3 i{display:block;height:100%;background:var(--bar)}
+.more{color:var(--muted);padding:6px 8px}
+@media (max-width:1100px){.split{flex-direction:column}#detail{width:auto;max-height:42%}}
+@media (max-width:760px){.row,.nodelta .row{grid-template-columns:minmax(120px,1fr) 78px 92px}.nodelta .row{grid-template-columns:minmax(120px,1fr) 78px}.c-bar,.c-f,.c-m{display:none}}
+</style>
+</head>
+<body>
+<div id="app">
+<header id="top">
+  <div class="line1"><h1 id="h1"></h1><div id="chips"></div></div>
+  <div class="line2">
+    <nav id="tabs"></nav>
+    <div class="search"><input id="q" type="search" placeholder="Tìm: node_modules, &gt;500mb, +100mb, old:90d, ext:vhdx ...  (phím /)" autocomplete="off" spellcheck="false"><button id="qh" title="Cú pháp tìm kiếm">?</button></div>
+  </div>
+  <div id="qerr" class="qerr" hidden></div>
+  <div id="qhelp" class="qhelp" hidden>
+    <table>
+      <tr><td><code>node_modules</code></td><td>tên thư mục/file chứa chữ đó</td></tr>
+      <tr><td><code>selenium driver</code></td><td>nhiều từ: các từ đầu nằm trong đường dẫn, từ cuối khớp tên thư mục/file</td></tr>
+      <tr><td><code>!cache</code></td><td>loại trừ tên chứa chữ đó</td></tr>
+      <tr><td><code>&gt;500mb</code> <code>&lt;10mb</code></td><td>dung lượng lớn hơn / nhỏ hơn (kb, mb, gb, tb)</td></tr>
+      <tr><td><code>+100mb</code> <code>-100mb</code></td><td>tăng / giảm từ 100 MB so với lần quét trước</td></tr>
+      <tr><td><code>old:90d</code> <code>new:7d</code></td><td>không sửa 90 ngày / có sửa trong 7 ngày (d ngày, w tuần, m tháng, y năm)</td></tr>
+      <tr><td><code>ext:vhdx</code></td><td>file có đuôi .vhdx</td></tr>
+      <tr><td><code>re:\.(zip|7z)$</code></td><td>biểu thức chính quy trên đường dẫn đầy đủ</td></tr>
+    </table>
+  </div>
+</header>
+
+<section id="tab-overview" class="tab" hidden></section>
+
+<section id="tab-tree" class="tab" hidden>
+  <div class="tools">
+    <label>Tối thiểu <select id="o-min">
+      <option value="0">tất cả</option><option value="1024">1 MB</option><option value="10240">10 MB</option><option value="51200">50 MB</option>
+      <option value="102400">100 MB</option><option value="512000">500 MB</option><option value="1048576">1 GB</option><option value="5242880">5 GB</option>
+    </select></label>
+    <label title="Gộp chuỗi thư mục chỉ có một nhánh chiếm &ge; 90% thành một dòng"><input type="checkbox" id="o-compact" checked> Gộp chuỗi</label>
+    <label><input type="checkbox" id="o-files" checked> File lớn</label>
+    <label id="o-changed-l" title="Chỉ các nhánh có thay đổi so với lần quét trước"><input type="checkbox" id="o-changed"> Chỉ thay đổi</label>
+    <span class="sep"></span>
+    <button id="b-1">Mở 1 cấp</button>
+    <button id="b-big">Mở &ge; 1 GB</button>
+    <button id="b-all">Mở tất cả</button>
+    <button id="b-none">Thu gọn</button>
+    <span class="info" id="info"></span>
+  </div>
+  <div class="split">
+    <div class="treewrap" id="treewrap">
+      <div class="row head" id="thead"></div>
+      <div id="vp" class="body" tabindex="0"><div id="sizer"><div id="win"></div></div><div id="empty" hidden>Không có mục nào khớp bộ lọc.</div></div>
+    </div>
+    <aside id="detail"></aside>
+  </div>
+</section>
+
+<section id="tab-changes" class="tab" hidden></section>
+<section id="tab-files" class="tab" hidden></section>
+<section id="tab-types" class="tab" hidden></section>
+<section id="tab-clean" class="tab" hidden></section>
+</div>
+
+<script id="data" type="application/json">__DATA__</script>
+<script>
+(function () {
+'use strict';
+
+// ------------------------------------------------------------ tiện ích
+var ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+function esc(s) { return String(s).replace(/[&<>"']/g, function (c) { return ESC[c]; }); }
+function $(id) { return document.getElementById(id); }
+function win(p) { return p.replace(/\//g, '\\'); }
+function p2(n) { return n < 10 ? '0' + n : '' + n; }
+var GB = 1024 * 1024;
+
+function fmtKb(kb) {
+  var a = Math.abs(kb);
+  if (a >= GB * 1024) return (a / GB / 1024).toFixed(1) + ' TB';
+  if (a >= GB) return (a / GB).toFixed(1) + ' GB';
+  if (a >= 1024) { var m = a / 1024; return (m >= 100 ? m.toFixed(0) : m.toFixed(1)) + ' MB'; }
+  return Math.round(a) + ' KB';
+}
+function fmtDelta(kb) { return kb === 0 ? '0' : (kb > 0 ? '+' : '−') + fmtKb(kb); }
+function fmtN(n) { return Number(n).toLocaleString(); }
+function fmtDate(sec) {
+  if (!sec) return '—';
+  var d = new Date(sec * 1000);
+  return d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate());
+}
+function ageDays(sec) { return (D.sec - sec) / 86400; }
+function ago(sec) {
+  if (!sec) return '—';
+  var d = Math.floor(ageDays(sec));
+  if (d < 1) return 'hôm nay';
+  if (d < 31) return d + ' ngày trước';
+  if (d < 365) return Math.floor(d / 30) + ' tháng trước';
+  return Math.floor(d / 365) + ' năm trước';
+}
+// goodUp: tăng là tốt (vd. dung lượng trống). Mặc định tăng là xấu.
+function dHtml(kb, goodUp) {
+  if (kb === null || kb === undefined) return '<span class="mut">—</span>';
+  var cls = kb === 0 ? 'zero' : ((kb > 0) === !!goodUp ? 'good' : 'bad');
+  return '<span class="d ' + cls + '">' + esc(fmtDelta(kb)) + '</span>';
+}
+function hintHtml(t) { return esc(t).replace(/`([^`]+)`/g, '<code>$1</code>'); }
+function psq(p) { return "'" + win(p).replace(/'/g, "''") + "'"; }
+// PowerShell coi cả dấu nháy cong là dấu nháy đơn nên không thể trích dẫn an toàn
+function rmCmd(n) {
+  if (/[\u2018-\u201B]/.test(n.p)) return null;
+  return 'Remove-Item -LiteralPath ' + psq(n.p) + (n.isFile ? '' : ' -Recurse') + ' -Force';
+}
+
+var D = JSON.parse($('data').textContent);
+var old = D.old;
+var showKb = D.opts.showMinKb;
+var keepKb = D.opts.keepMinKb;
+var fileKb = D.opts.fileMinKb;
+
+// ------------------------------------------------------------ mô hình dữ liệu
+var nodes = new Map(), all = [], fileNodes = [], tops = [];
+var fileRoots = new Set((D.fileRoots || []).map(function (p) { return p.toLowerCase(); }));
+
+function addNode(p, kb, files, newest, okb, isFile, thrNew, thrOld) {
+  var lc = p.toLowerCase();
+  if (nodes.has(lc)) return;
+  var n = { p: p, lc: lc, name: '', nl: '', kb: kb < 0 ? 0 : kb, okb: okb, files: files, newest: newest, isFile: isFile,
+    gone: kb < 0, kids: [], parent: null, delta: null, isNew: false, h: undefined, vis: false, hit: false, anyKid: false };
+  if (old) {
+    if (kb >= 0 && okb >= 0) n.delta = kb - okb;
+    else if (kb >= 0) { if (kb >= thrOld) { n.delta = kb; n.isNew = true; } }
+    else if (okb >= thrNew) n.delta = -okb;
+  }
+  nodes.set(lc, n); all.push(n);
+  if (isFile) fileNodes.push(n);
+}
+(function build() {
+  var oldKeep = old ? old.keepMinKb : 0;
+  var oldFile = old && old.hasFiles ? old.fileMinKb : Infinity;
+  D.dirs.forEach(function (r) { addNode(r[0], r[1], r[2], r[3], r[4], fileRoots.has(r[0].toLowerCase()), keepKb, oldKeep); });
+  D.files.forEach(function (r) { addNode(r[0], r[1], 1, r[2], r[3], true, fileKb, oldFile); });
+  all.forEach(function (n) {
+    var lc = n.lc, i = lc.lastIndexOf('/'), par = null;
+    while (i > 0) {
+      var c = lc.slice(0, i);
+      par = nodes.get(c) || nodes.get(c + '/') || null;
+      if (par && par !== n) break;
+      par = null;
+      i = lc.lastIndexOf('/', i - 1);
+    }
+    if (par) { n.parent = par; par.kids.push(n); n.name = win(n.p.slice(par.p.length).replace(/^\//, '')); }
+    else { tops.push(n); n.name = win(n.p); }
+    n.nl = n.name.toLowerCase();
+  });
+})();
+
+var HINTS = D.hints.map(function (h) {
+  var re = null;
+  try { re = new RegExp(h[0], 'i'); } catch (e) { re = null; }
+  return { re: re, text: h[1], lv: h[2] };
+});
+function hintOf(n) {
+  if (n.h === undefined) {
+    n.h = null;
+    for (var i = 0; i < HINTS.length; i++) {
+      if (HINTS[i].re && HINTS[i].re.test(n.p)) { n.h = { idx: i, text: HINTS[i].text, lv: HINTS[i].lv }; break; }
+    }
+  }
+  return n.h;
+}
+var LV = { s: 'xoá được', r: 'xem lại', k: 'giữ' };
+
+// ------------------------------------------------------------ tìm kiếm
+var UNIT = { kb: 1, mb: 1024, gb: GB, tb: GB * 1024 };
+var AGE = { d: 1, w: 7, m: 30, y: 365 };
+function toKb(num, unit) { return parseFloat(String(num).replace(',', '.')) * UNIT[(unit || 'mb').toLowerCase()]; }
+
+function parseQuery(s) {
+  var q = { text: [], not: [], size: [], delta: [], age: [], ext: [], re: [], err: '', nameTok: '', hl: [], active: false, hasDelta: false };
+  s.trim().split(/\s+/).forEach(function (raw) {
+    if (!raw) return;
+    var m;
+    if (raw.charAt(0) === '!' && raw.length > 1) q.not.push(raw.slice(1).toLowerCase().replace(/\\/g, '/'));
+    else if ((m = /^(>=?|<=?)(\d+(?:[.,]\d+)?)(kb|mb|gb|tb)?$/i.exec(raw))) q.size.push([m[1].charAt(0), toKb(m[2], m[3])]);
+    else if ((m = /^([+-])(\d+(?:[.,]\d+)?)(kb|mb|gb|tb)?$/i.exec(raw))) { q.delta.push([m[1], toKb(m[2], m[3])]); q.hasDelta = true; }
+    else if ((m = /^(old|new):(\d+)([dwmy])?$/i.exec(raw))) q.age.push([m[1].toLowerCase(), +m[2] * AGE[(m[3] || 'd').toLowerCase()]]);
+    else if ((m = /^ext:\.?(.+)$/i.exec(raw))) q.ext.push(m[1].toLowerCase());
+    else if ((m = /^re:(.+)$/i.exec(raw))) { try { q.re.push(new RegExp(m[1], 'i')); } catch (e) { q.err = 'Biểu thức chính quy không hợp lệ: ' + m[1]; } }
+    else q.text.push(raw.toLowerCase().replace(/\\/g, '/'));
+  });
+  for (var i = q.text.length - 1; i >= 0; i--) {
+    if (q.text[i].indexOf('/') < 0) { q.nameTok = q.text[i]; q.text.splice(i, 1); break; }
+  }
+  q.hl = q.nameTok ? [q.nameTok] : [];
+  q.active = !!(q.text.length || q.nameTok || q.not.length || q.size.length || q.delta.length || q.age.length || q.ext.length || q.re.length);
+  return q;
+}
+function qTest(q, n) {
+  var i, v;
+  if (q.nameTok && n.nl.indexOf(q.nameTok) < 0) return false;
+  for (i = 0; i < q.text.length; i++) if (n.lc.indexOf(q.text[i]) < 0) return false;
+  for (i = 0; i < q.not.length; i++) if ((q.not[i].indexOf('/') >= 0 ? n.lc : n.nl).indexOf(q.not[i]) >= 0) return false;
+  v = n.gone ? n.okb : n.kb;
+  for (i = 0; i < q.size.length; i++) {
+    if (q.size[i][0] === '>' ? !(v >= q.size[i][1]) : !(v <= q.size[i][1])) return false;
+  }
+  for (i = 0; i < q.delta.length; i++) {
+    if (n.delta === null) return false;
+    if (q.delta[i][0] === '+' ? !(n.delta >= q.delta[i][1]) : !(n.delta <= -q.delta[i][1])) return false;
+  }
+  for (i = 0; i < q.age.length; i++) {
+    if (!n.newest) return false;
+    var d = ageDays(n.newest);
+    if (q.age[i][0] === 'old' ? !(d >= q.age[i][1]) : !(d <= q.age[i][1])) return false;
+  }
+  for (i = 0; i < q.ext.length; i++) if (!n.isFile || !endsWith(n.nl, '.' + q.ext[i])) return false;
+  if (q.re.length) { var w = win(n.p); for (i = 0; i < q.re.length; i++) if (!q.re[i].test(w)) return false; }
+  return true;
+}
+function endsWith(s, suf) { return s.length >= suf.length && s.lastIndexOf(suf) === s.length - suf.length; }
+
+function highlight(text, toks) {
+  if (!toks.length) return esc(text);
+  var low = text.toLowerCase(), marks = [], i, j;
+  toks.forEach(function (t) {
+    if (!t) return;
+    for (j = low.indexOf(t); j >= 0; j = low.indexOf(t, j + t.length)) marks.push([j, j + t.length]);
+  });
+  if (!marks.length) return esc(text);
+  marks.sort(function (a, b) { return a[0] - b[0]; });
+  var out = '', pos = 0;
+  for (i = 0; i < marks.length; i++) {
+    var s = Math.max(marks[i][0], pos), e = marks[i][1];
+    if (e <= s) continue;
+    out += esc(text.slice(pos, s)) + '<mark>' + esc(text.slice(s, e)) + '</mark>';
+    pos = e;
+  }
+  return out + esc(text.slice(pos));
+}
+
+// ------------------------------------------------------------ trạng thái
+var Q = parseQuery('');
+var S = { tab: 'tree', minKb: 0, sort: 'size', dir: -1, changed: false, compact: true, showFiles: true,
+  expanded: new Set(), collapsed: new Set(), sel: null, fsort: 'size', fdir: -1, fcap: 300 };
+var rows = [], rowIdx = new Map(), visCount = 0;
+var ROW = 28;
+
+function changedMode() { return S.changed || Q.hasDelta; }
+function filterActive() { return Q.active || S.changed; }
+
+function sortVal(n, k) {
+  switch (k) {
+    case 'size': return n.kb;
+    case 'name': return n.nl;
+    case 'delta': return n.delta;
+    case 'files': return n.isFile ? null : n.files;
+    case 'mtime': return n.newest || null;
+  }
+  return null;
+}
+function cmpFor(k, dir) {
+  return function (a, b) {
+    var x = sortVal(a, k), y = sortVal(b, k);
+    var xn = x === null || x === undefined, yn = y === null || y === undefined;
+    if (xn || yn) { if (xn && yn) return a.nl < b.nl ? -1 : 1; return xn ? 1 : -1; }
+    var c = k === 'name' ? (x < y ? -1 : x > y ? 1 : 0) : x - y;
+    return c * dir || (a.nl < b.nl ? -1 : 1);
+  };
+}
+function sortAll() {
+  var f = cmpFor(S.sort, S.dir);
+  all.forEach(function (n) { if (n.kids.length > 1) n.kids.sort(f); });
+  tops.sort(f);
+}
+
+function visit(n) {
+  var ok = !(n.isFile && !S.showFiles);
+  if (ok && n.gone && !changedMode()) ok = false;
+  if (ok && S.minKb > 0 && (n.gone ? n.okb : n.kb) < S.minKb) ok = false;
+  var any = false;
+  for (var i = 0; i < n.kids.length; i++) if (visit(n.kids[i])) any = true;
+  n.anyKid = ok && any;
+  n.hit = false;
+  if (!ok) { n.vis = false; return false; }
+  if (filterActive()) {
+    var hit = true;
+    if (S.changed) hit = n.delta !== null && Math.abs(n.delta) >= showKb;
+    if (hit && Q.active) hit = qTest(Q, n);
+    n.hit = hit;
+    n.vis = hit || any;
+  } else {
+    n.vis = true;
+  }
+  if (n.vis) visCount++;
+  return n.vis;
+}
+function isOpen(n) {
+  if (!n.anyKid) return false;
+  return filterActive() ? !S.collapsed.has(n) : S.expanded.has(n);
+}
+function dominant(cur, only) {
+  if (changedMode() && cur.delta !== null && only.delta !== null) return Math.abs(only.delta) >= 0.9 * Math.abs(cur.delta);
+  return only.kb >= 0.9 * cur.kb;
+}
+function emit(n, lvl) {
+  var cur = n, label = n.name;
+  if (S.compact) {
+    for (;;) {
+      if (cur === S.sel || cur.hit) break;
+      var only = null, cnt = 0;
+      for (var i = 0; i < cur.kids.length; i++) if (cur.kids[i].vis) { cnt++; only = cur.kids[i]; if (cnt > 1) break; }
+      if (cnt !== 1 || only.isFile || !dominant(cur, only)) break;
+      label += '\\' + only.name;
+      cur = only;
+    }
+  }
+  var base = n.parent ? n.parent.kb : (D.scannedKb || 1);
+  rowIdx.set(cur, rows.length);
+  rows.push({ n: cur, lvl: lvl, label: label, base: base });
+  if (isOpen(cur)) for (var j = 0; j < cur.kids.length; j++) if (cur.kids[j].vis) emit(cur.kids[j], lvl + 1);
+}
+function buildRows() {
+  rows = []; rowIdx = new Map(); visCount = 0;
+  tops.forEach(visit);
+  tops.forEach(function (t) { if (t.vis) emit(t, 0); });
+}
+
+// ------------------------------------------------------------ cây (cuộn ảo)
+var vp, win_;
+function rowHtml(i) {
+  var r = rows[i], n = r.n, h = hintOf(n);
+  var open = isOpen(n);
+  var pct = r.base > 0 ? Math.min(100, n.kb * 100 / r.base) : 0;
+  var cls = 'row' + (n === S.sel ? ' sel' : '') + (n.gone ? ' gone' : '');
+  var tag = '';
+  if (n.isNew) tag += '<span class="tag t-new" title="Chưa có ở lần quét trước">mới</span>';
+  if (n.gone) tag += '<span class="tag t-gone" title="Đã xoá hoặc nhỏ hơn ngưỡng lưu">đã xoá</span>';
+  if (h) tag += '<span class="tag lv-' + h.lv + '" title="' + esc(h.text) + '">' + LV[h.lv] + '</span>';
+  var s = '<div class="' + cls + '" data-i="' + i + '">';
+  s += '<div class="c-nm" style="padding-left:' + (r.lvl * 14) + 'px" title="' + esc(win(n.p)) + '">';
+  s += '<span class="tg">' + (n.anyKid ? (open ? '▾' : '▸') : '') + '</span>';
+  s += '<span class="ic">' + (n.isFile ? '📄' : '📁') + '</span>';
+  s += '<span class="lbl">' + highlight(r.label, Q.hl) + '</span>' + tag + '</div>';
+  s += '<div class="c-bar">' + (n.gone ? '' : '<span class="bar"><i style="width:' + pct.toFixed(1) + '%"></i></span><span class="pc">' + (pct >= 1 ? pct.toFixed(0) : '<1') + '%</span>') + '</div>';
+  s += '<div class="c-sz">' + (n.gone ? '—' : esc(fmtKb(n.kb))) + '</div>';
+  if (old) s += '<div class="c-d">' + dHtml(n.delta) + '</div>';
+  s += '<div class="c-f">' + (n.isFile || !n.files ? '' : fmtN(n.files)) + '</div>';
+  var st = n.newest && ageDays(n.newest) > 180 ? ' stale' : '';
+  s += '<div class="c-m' + st + '" title="' + esc(fmtDate(n.newest)) + '">' + (n.newest ? esc(ago(n.newest)) : '') + '</div>';
+  return s + '</div>';
+}
+function renderWindow() {
+  var top = vp.scrollTop, h = vp.clientHeight || 600;
+  var a = Math.max(0, Math.floor(top / ROW) - 6), b = Math.min(rows.length, Math.ceil((top + h) / ROW) + 6);
+  var html = '';
+  for (var i = a; i < b; i++) html += rowHtml(i);
+  win_.innerHTML = html;
+  win_.style.top = (a * ROW) + 'px';
+}
+function renderHead() {
+  var cols = [['name', 'Tên', 'c-nm'], ['size', 'Chiếm', 'c-bar'], ['size', 'Dung lượng', 'c-sz']];
+  if (old) cols.push(['delta', 'Thay đổi', 'c-d']);
+  cols.push(['files', 'Số file', 'c-f'], ['mtime', 'Sửa gần nhất', 'c-m']);
+  $('thead').innerHTML = cols.map(function (c, i) {
+    var on = S.sort === c[0] && !(c[1] === 'Chiếm');
+    return '<div class="' + c[2] + (on ? ' on' : '') + '" data-sort="' + c[0] + '">' + c[1] + (on ? (S.dir < 0 ? ' ▼' : ' ▲') : '') + '</div>';
+  }).join('');
+  $('treewrap').classList.toggle('nodelta', !old);
+}
+function updateInfo() {
+  var tot = all.length;
+  $('info').textContent = (filterActive() ? 'Khớp ' : 'Hiển thị ') + fmtN(visCount) + ' / ' + fmtN(tot) + ' mục';
+  $('empty').hidden = rows.length > 0;
+  $('sizer').style.height = (rows.length * ROW) + 'px';
+}
+function renderTree() {
+  buildRows();
+  renderHead();
+  updateInfo();
+  renderWindow();
+  renderDetail();
+}
+function select(n, scroll) {
+  S.sel = n;
+  if (scroll && n) {
+    var i = rowIdx.get(n);
+    if (i !== undefined) {
+      var y = i * ROW;
+      if (y < vp.scrollTop) vp.scrollTop = y;
+      else if (y + ROW > vp.scrollTop + vp.clientHeight) vp.scrollTop = y + ROW - vp.clientHeight;
+    }
+  }
+  renderWindow();
+  renderDetail();
+}
+function toggle(n) {
+  if (!n.anyKid) return;
+  var set = filterActive() ? S.collapsed : S.expanded;
+  if (set.has(n)) set.delete(n); else set.add(n);
+  var keepTop = vp.scrollTop;
+  renderTree();
+  vp.scrollTop = keepTop;
+  renderWindow();
+}
+function reveal(n) {
+  if (!n) return;
+  Q = parseQuery('');
+  $('q').value = '';
+  S.changed = false; $('o-changed').checked = false;
+  if (n.isFile && !S.showFiles) { S.showFiles = true; $('o-files').checked = true; }
+  if (n.gone) { S.changed = true; $('o-changed').checked = true; }
+  else if (S.minKb > n.kb) { S.minKb = 0; $('o-min').value = '0'; }
+  S.collapsed.clear();
+  for (var p = n.parent; p; p = p.parent) S.expanded.add(p);
+  S.sel = n;
+  showTab('tree');
+  var i = rowIdx.get(n);
+  if (i !== undefined) vp.scrollTop = Math.max(0, i * ROW - vp.clientHeight / 2);
+  renderWindow();
+}
+
+// ------------------------------------------------------------ panel chi tiết
+function copy(text, btn) {
+  function done() { if (btn) { var t = btn.getAttribute('data-t') || btn.textContent; btn.setAttribute('data-t', t); btn.textContent = 'Đã chép ✓'; setTimeout(function () { btn.textContent = t; }, 1200); } }
+  function fallback() {
+    var ta = document.createElement('textarea');
+    ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta); ta.select();
+    try { document.execCommand('copy'); done(); } catch (e) { window.prompt('Sao chép (Ctrl+C):', text); }
+    document.body.removeChild(ta);
+  }
+  if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(text).then(done, fallback);
+  else fallback();
+}
+function fileUnder(n) {
+  var pre = n.lc + '/';
+  return fileNodes.filter(function (f) { return !f.gone && f !== n && f.lc.indexOf(pre) === 0; }).sort(function (a, b) { return b.kb - a.kb; });
+}
+function renderDetail() {
+  var el = $('detail'), n = S.sel;
+  if (!n) { el.innerHTML = '<p class="mut">Chọn một dòng để xem chi tiết: đường dẫn, thành phần lớn nhất, file lớn bên trong và lệnh xoá.</p>'; return; }
+  var h = hintOf(n), s = '';
+  var chain = [];
+  for (var p = n; p; p = p.parent) chain.unshift(p);
+  s += '<div class="crumbs">' + chain.map(function (c) {
+    return '<button class="link" data-go="' + esc(c.lc) + '">' + esc(c.name) + '</button>';
+  }).join(' › ') + '</div>';
+  s += '<h3>' + esc(win(n.p)) + '</h3>';
+  var par = n.parent ? n.parent.kb : (D.scannedKb || 0);
+  s += '<dl><dt>Dung lượng</dt><dd><b>' + (n.gone ? '—' : esc(fmtKb(n.kb))) + '</b></dd>';
+  if (!n.gone && D.usedKb) s += '<dt>% ổ đĩa đã dùng</dt><dd>' + (n.kb * 100 / D.usedKb).toFixed(1) + '%</dd>';
+  if (n.parent && !n.gone && par > 0) s += '<dt>% thư mục cha</dt><dd>' + (n.kb * 100 / par).toFixed(1) + '%</dd>';
+  if (!n.isFile) s += '<dt>Số file</dt><dd>' + fmtN(n.files) + '</dd>';
+  if (!n.isFile && !n.gone) {
+    var listed = 0;
+    n.kids.forEach(function (k) { if (!k.gone) listed += k.kb; });
+    var rest = n.kb - listed;
+    if (rest >= 1024 && rest >= 0.03 * n.kb) s += '<dt title="File lẻ và thư mục nhỏ hơn ngưỡng lưu, không liệt kê riêng">Phần còn lại</dt><dd>' + esc(fmtKb(rest)) + ' <span class="mut">(' + (rest * 100 / n.kb).toFixed(0) + '%)</span></dd>';
+  }
+  s += '<dt>' + (n.isFile ? 'Sửa lần cuối' : 'File mới nhất') + '</dt><dd>' + (n.newest ? esc(fmtDate(n.newest)) + ' (' + esc(ago(n.newest)) + ')' : '—') + '</dd>';
+  if (old) {
+    s += '<dt>So với ' + esc(old.date) + '</dt><dd>' + dHtml(n.delta) + (n.isNew ? ' (mới)' : '') + (n.okb >= 0 ? ' <span class="mut">(trước: ' + esc(fmtKb(n.okb)) + ')</span>' : '') + '</dd>';
+  }
+  s += '</dl>';
+  if (h) s += '<p><span class="tag lv-' + h.lv + '">' + LV[h.lv] + '</span> ' + hintHtml(h.text) + '</p>';
+  s += '<div class="acts"><button data-cp="' + esc(n.lc) + '">Sao chép đường dẫn</button>';
+  var cmd = n.gone ? null : rmCmd(n);
+  if (cmd && !(h && h.lv === 'k')) s += '<button data-rm="' + esc(n.lc) + '" title="' + esc(cmd) + '">Sao chép lệnh xoá</button>';
+  s += '</div>';
+  if (!n.isFile && n.kids.length) {
+    var top = n.kids.filter(function (k) { return !k.gone; }).sort(function (a, b) { return b.kb - a.kb; }).slice(0, 8);
+    if (top.length) {
+      s += '<h4>Thành phần lớn nhất</h4>';
+      top.forEach(function (k) {
+        var w = n.kb > 0 ? Math.min(100, k.kb * 100 / n.kb) : 0;
+        s += '<div class="kid"><button class="link nm" data-go="' + esc(k.lc) + '" title="' + esc(win(k.p)) + '">' + (k.isFile ? '📄 ' : '📁 ') + esc(k.name) + '</button><span class="mut" style="text-align:right">' + esc(fmtKb(k.kb)) + '</span><div class="bar2"><i style="width:' + w.toFixed(1) + '%"></i></div></div>';
+      });
+      var rest = n.kids.length - top.length;
+      if (rest > 0) s += '<div class="mut">… và ' + rest + ' mục nhỏ hơn ngưỡng hiển thị</div>';
+    }
+    var fl = fileUnder(n).slice(0, 6);
+    if (fl.length) {
+      s += '<h4>File lớn bên trong</h4>';
+      fl.forEach(function (f) {
+        s += '<div class="kid"><button class="link nm" data-go="' + esc(f.lc) + '" title="' + esc(win(f.p)) + '">' + esc(win(f.p.slice(n.p.length + 1))) + '</button><span class="mut" style="text-align:right">' + esc(fmtKb(f.kb)) + '</span></div>';
+      });
+    }
+  }
+  el.innerHTML = s;
+}
+
+// ------------------------------------------------------------ tab: tổng quan
+function chipsHtml() {
+  var s = '<span><b>' + esc(fmtKb(D.freeKb)) + '</b> trống / ' + esc(fmtKb(D.totalKb)) + ' (' + esc(D.drive) + ')' + (old ? ' ' + dHtml(D.freeKb - old.freeKb, true) : '') + '</span>';
+  s += '<span>đã dùng <b>' + esc(fmtKb(D.usedKb)) + '</b>' + (old ? ' ' + dHtml(D.usedKb - old.usedKb) : '') + '</span>';
+  s += '<span>quét ' + esc(D.date) + ' (' + D.seconds + ' giây)' + (old ? ', so với ' + esc(old.date) : '') + '</span>';
+  return s;
+}
+var DRIVE = D.drive.replace(/\\/g, '/').replace(/\/$/, '').toLowerCase();
+function sameDrive(p) { return p.toLowerCase().indexOf(DRIVE) === 0; }
+function renderComposition() {
+  var segs = D.roots.map(function (r) { return nodes.get(r.toLowerCase()); })
+    .filter(function (n) { return n && sameDrive(n.p) && n.kb > 0; })
+    .sort(function (a, b) { return b.kb - a.kb; });
+  var sum = 0; segs.forEach(function (n) { sum += n.kb; });
+  var other = Math.max(0, D.usedKb - sum), free = D.freeKb, tot = D.totalKb || 1;
+  var cols = ['--c0', '--c1', '--c2', '--c3', '--c4', '--c5', '--c6', '--c7', '--c8'];
+  var bar = '', leg = '';
+  segs.forEach(function (n, i) {
+    var c = 'var(' + cols[Math.min(i, cols.length - 1)] + ')';
+    bar += '<i style="width:' + (n.kb * 100 / tot).toFixed(2) + '%;background:' + c + '" data-go="' + esc(n.lc) + '" title="' + esc(win(n.p) + ' - ' + fmtKb(n.kb)) + '"></i>';
+    leg += '<div><span class="sw" style="background:' + c + '"></span><button class="link" data-go="' + esc(n.lc) + '">' + esc(win(n.p)) + '</button> <span class="mut">' + esc(fmtKb(n.kb)) + '</span></div>';
+  });
+  bar += '<i style="width:' + (other * 100 / tot).toFixed(2) + '%;background:var(--cx);cursor:default" title="Không thấy trong vùng quét: ' + esc(fmtKb(other)) + '"></i>';
+  leg += '<div><span class="sw" style="background:var(--cx)"></span>Không thấy trong vùng quét <span class="mut">' + esc(fmtKb(other)) + '</span></div>';
+  leg += '<div><span class="sw" style="background:var(--line)"></span>Trống <span class="mut">' + esc(fmtKb(free)) + '</span></div>';
+  return '<div class="comp" title="Toàn bộ ổ ' + esc(D.drive) + '">' + bar + '</div><div class="legend">' + leg + '</div>';
+}
+function hotspots(limit) {
+  return all.filter(function (n) {
+    if (n.isFile || n.gone || n.kb < 100 * 1024) return false;
+    for (var i = 0; i < n.kids.length; i++) if (!n.kids[i].isFile && n.kids[i].kb >= 0.5 * n.kb) return false;
+    return true;
+  }).sort(function (a, b) { return b.kb - a.kb; }).slice(0, limit);
+}
+function pathBtn(n) { return '<button class="link" data-go="' + esc(n.lc) + '">' + esc(win(n.p)) + '</button>'; }
+function renderOverview() {
+  var s = '<h2>Tổng quan</h2><div class="cards">';
+  s += '<div class="card"><div class="k">Dung lượng trống (' + esc(D.drive) + ')</div><div class="v">' + esc(fmtKb(D.freeKb)) + '</div><div class="s">/ ' + esc(fmtKb(D.totalKb)) + (old ? ' &middot; ' + dHtml(D.freeKb - old.freeKb, true) : '') + '</div></div>';
+  s += '<div class="card"><div class="k">Đã dùng</div><div class="v">' + esc(fmtKb(D.usedKb)) + '</div><div class="s">' + (D.totalKb ? (D.usedKb * 100 / D.totalKb).toFixed(0) + '% ổ đĩa' : '') + (old ? ' &middot; ' + dHtml(D.usedKb - old.usedKb) : '') + '</div></div>';
+  s += '<div class="card"><div class="k">Thấy được trong vùng quét</div><div class="v">' + esc(fmtKb(D.scannedKb)) + '</div><div class="s">' + fmtN(D.scanDirs) + ' thư mục, ' + fmtN(D.scanFiles) + ' file</div></div>';
+  s += '<div class="card"><div class="k">Không thấy trong vùng quét</div><div class="v">' + esc(fmtKb(Math.max(0, D.usedKb - D.scannedKb))) + '</div><div class="s">Windows, restore point, thư mục không đọc được</div></div>';
+  s += '</div>';
+  if (D.freeKb < D.opts.warnFreeKb) s += '<div class="warn">Ổ đĩa chỉ còn ' + esc(fmtKb(D.freeKb)) + ' trống.</div>';
+  if (old && (old.freeKb - D.freeKb) > D.opts.warnDropKb) s += '<div class="warn">Mất ' + esc(fmtKb(old.freeKb - D.freeKb)) + ' dung lượng trống kể từ ' + esc(old.date) + '.</div>';
+  if (D.cleanHtml) s += '<div id="cleanbox">' + D.cleanHtml + '</div>';
+
+  s += '<h2>Phân bổ ổ đĩa</h2>' + renderComposition();
+
+  var hs = hotspots(15);
+  if (hs.length) {
+    s += '<h2>Điểm nóng dung lượng</h2><p class="mut">Thư mục lớn nhất mà dung lượng nằm ngay trong nó (không có thư mục con nào chiếm quá nửa).</p><table><thead><tr><th class="n">Dung lượng</th><th>Thư mục</th><th>Sửa gần nhất</th><th>Ghi chú</th></tr></thead><tbody>';
+    hs.forEach(function (n) {
+      var h = hintOf(n);
+      s += '<tr><td class="n">' + esc(fmtKb(n.kb)) + '</td><td class="p">' + pathBtn(n) + '</td><td>' + esc(ago(n.newest)) + '</td><td>' + (h ? '<span class="tag lv-' + h.lv + '">' + LV[h.lv] + '</span> <span class="hint">' + hintHtml(h.text) + '</span>' : '') + '</td></tr>';
+    });
+    s += '</tbody></table>';
+  }
+
+  s += '<h2>Quét</h2><p class="mut">Quét lúc ' + esc(D.time.replace('T', ' ')) + ' trong ' + D.seconds + ' giây: ' + fmtN(D.scanDirs) + ' thư mục, ' + fmtN(D.scanFiles) + ' file. Lưu thư mục từ ' + esc(fmtKb(keepKb)) + ', file từ ' + esc(fmtKb(fileKb)) + ' (' + fmtN(D.files.length) + ' file). Kích thước là kích thước logic của file.</p>';
+  s += '<p>Vùng quét: ' + D.roots.map(function (r) { return '<code>' + esc(win(r)) + '</code>'; }).join(' ') + '</p>';
+  if (D.denied.length) {
+    s += '<details class="note"><summary><b>' + fmtN(D.denied.length) + ' thư mục không đọc được</b> (thư mục hệ thống hoặc của người dùng khác; chạy PowerShell bằng quyền Administrator để đọc thêm)</summary><ul>' +
+      D.denied.slice(0, 50).map(function (p) { return '<li><code>' + esc(win(p)) + '</code></li>'; }).join('') +
+      (D.denied.length > 50 ? '<li class="mut">… và ' + (D.denied.length - 50) + ' thư mục khác</li>' : '') + '</ul></details>';
+  }
+  $('tab-overview').innerHTML = s;
+}
+
+// ------------------------------------------------------------ tab: thay đổi
+function renderChanges() {
+  var el = $('tab-changes');
+  if (!old) { el.innerHTML = '<p class="mut">Lần quét đầu tiên, chưa có dữ liệu để so sánh. Từ lần sau (cùng -StateDir) sẽ có báo cáo thay đổi.</p>'; return; }
+  var explained = 0;
+  D.roots.forEach(function (r) { var n = nodes.get(r.toLowerCase()); if (n && sameDrive(n.p) && n.delta !== null) explained += n.delta; });
+  var other = (D.usedKb - old.usedKb) - explained;
+  var s = '<h2>Thay đổi so với ' + esc(old.date) + '</h2><div class="cards">';
+  s += '<div class="card"><div class="k">Dung lượng trống</div><div class="v">' + dHtml(D.freeKb - old.freeKb, true) + '</div><div class="s">' + esc(fmtKb(old.freeKb)) + ' &rarr; ' + esc(fmtKb(D.freeKb)) + '</div></div>';
+  s += '<div class="card"><div class="k">Đã dùng</div><div class="v">' + dHtml(D.usedKb - old.usedKb) + '</div><div class="s">' + esc(fmtKb(old.usedKb)) + ' &rarr; ' + esc(fmtKb(D.usedKb)) + '</div></div>';
+  s += '<div class="card"><div class="k">Trong vùng quét</div><div class="v">' + dHtml(explained) + '</div></div>';
+  s += '<div class="card"><div class="k">Không thấy trong vùng quét</div><div class="v">' + dHtml(other) + '</div><div class="s">restore point, thư mục không đọc được, ổ khác</div></div>';
+  s += '</div>';
+  s += '<p><button data-chg="1">Xem trong cây (chỉ thay đổi, sắp theo mức tăng)</button> <span class="mut">Chỉ tính thay đổi từ ' + esc(fmtKb(showKb)) + ' trở lên.</span></p>';
+
+  var hot = all.filter(function (n) {
+    if (n.delta === null || Math.abs(n.delta) < showKb) return false;
+    if (Q.active && !qTest(Q, n)) return false;
+    for (var i = 0; i < n.kids.length; i++) if (n.kids[i].delta !== null && Math.abs(n.kids[i].delta) >= showKb) return false;
+    return true;
+  });
+  function table(list, title) {
+    if (!list.length) return '';
+    var t = '<h2>' + title + '</h2><table><thead><tr><th class="n">Thay đổi</th><th>Đường dẫn</th><th class="n">Trước</th><th class="n">Sau</th><th>Ghi chú</th></tr></thead><tbody>';
+    list.forEach(function (n) {
+      var h = hintOf(n);
+      t += '<tr><td class="n">' + dHtml(n.delta) + '</td><td class="p">' + (n.isFile ? '📄 ' : '') + pathBtn(n) + '</td><td class="n">' + (n.okb >= 0 ? esc(fmtKb(n.okb)) : '—') + '</td><td class="n">' + (n.gone ? 'đã xoá' : esc(fmtKb(n.kb))) + '</td><td>' + (n.isNew ? '<span class="tag t-new">mới</span> ' : '') + (h ? '<span class="tag lv-' + h.lv + '">' + LV[h.lv] + '</span> <span class="hint">' + hintHtml(h.text) + '</span>' : '') + '</td></tr>';
+    });
+    return t + '</tbody></table>';
+  }
+  var grow = hot.filter(function (n) { return n.delta > 0; }).sort(function (a, b) { return b.delta - a.delta; });
+  var shrink = hot.filter(function (n) { return n.delta < 0; }).sort(function (a, b) { return a.delta - b.delta; });
+  s += table(grow.slice(0, 40), 'Điểm tăng cụ thể nhất' + (grow.length > 40 ? ' (40 / ' + grow.length + ')' : ''));
+  s += table(shrink.slice(0, 20), 'Đã giảm' + (shrink.length > 20 ? ' (20 / ' + shrink.length + ')' : ''));
+  if (!grow.length && !shrink.length) s += '<p class="mut">Không có thư mục hay file nào thay đổi đáng kể.</p>';
+  if (!old.hasFiles) s += '<p class="mut">Snapshot cũ chưa lưu file lớn nên chưa so sánh được từng file.</p>';
+  el.innerHTML = s;
+}
+
+// ------------------------------------------------------------ tab: file lớn
+function fileCols() {
+  var c = [['size', 'Dung lượng', 'n'], ['name', 'File', ''], [null, 'Thư mục', '']];
+  c.push(['mtime', 'Sửa lần cuối', '']);
+  if (old) c.push(['delta', 'Thay đổi', 'n']);
+  return c;
+}
+function renderFiles() {
+  var list = fileNodes.filter(function (n) { return (!n.gone || changedMode()) && qTest(Q, n); });
+  var f = cmpFor(S.fsort, S.fdir);
+  list.sort(f);
+  var total = 0; list.forEach(function (n) { total += n.kb; });
+  var s = '<h2>File lớn (từ ' + esc(fmtKb(fileKb)) + ')</h2><p class="mut">' + fmtN(list.length) + ' file' + (Q.active ? ' khớp bộ lọc' : '') + ', tổng ' + esc(fmtKb(total)) + '. Bấm tiêu đề cột để sắp xếp, bấm đường dẫn để mở trong cây.</p>';
+  s += '<table><thead><tr>';
+  fileCols().forEach(function (c) {
+    var on = c[0] && S.fsort === c[0];
+    s += '<th class="' + (c[0] ? 's ' : '') + c[2] + (on ? ' on' : '') + '"' + (c[0] ? ' data-fsort="' + c[0] + '"' : '') + '>' + c[1] + (on ? (S.fdir < 0 ? ' ▼' : ' ▲') : '') + '</th>';
+  });
+  s += '<th></th></tr></thead><tbody>';
+  list.slice(0, S.fcap).forEach(function (n) {
+    var i = n.p.lastIndexOf('/');
+    var dir = i > 0 ? n.p.slice(0, i) : '';
+    var h = hintOf(n);
+    s += '<tr><td class="n"><b>' + (n.gone ? '—' : esc(fmtKb(n.kb))) + '</b></td><td class="p"><button class="link" data-go="' + esc(n.lc) + '">' + highlight(i >= 0 ? n.p.slice(i + 1) : n.p, Q.hl) + '</button>' + (n.isNew ? ' <span class="tag t-new">mới</span>' : '') + (n.gone ? ' <span class="tag t-gone">đã xoá</span>' : '') + (h ? ' <span class="tag lv-' + h.lv + '" title="' + esc(h.text) + '">' + LV[h.lv] + '</span>' : '') + '</td><td class="p mut">' + esc(win(dir)) + '</td><td title="' + esc(fmtDate(n.newest)) + '">' + (n.newest ? esc(ago(n.newest)) : '—') + '</td>' + (old ? '<td class="n">' + dHtml(n.delta) + '</td>' : '') + '<td><button data-cp="' + esc(n.lc) + '" title="Sao chép đường dẫn">Chép</button></td></tr>';
+  });
+  s += '</tbody></table>';
+  if (list.length > S.fcap) s += '<div class="more">Còn ' + fmtN(list.length - S.fcap) + ' file nữa. <button data-fmore="1">Hiện thêm 500</button></div>';
+  if (!list.length) s += '<p class="mut">Không có file nào khớp.</p>';
+  $('tab-files').innerHTML = s;
+}
+
+// ------------------------------------------------------------ tab: loại file
+function renderTypes() {
+  var tot = 0; D.ext.forEach(function (e) { tot += e[1]; });
+  var list = D.ext.filter(function (e) { return !Q.nameTok || (e[0] || '(không có đuôi)').toLowerCase().indexOf(Q.nameTok.replace(/^\./, '')) >= 0; });
+  var max = list.length ? list[0][1] : 1;
+  var s = '<h2>Theo loại file</h2><p class="mut">Tính trên toàn bộ file trong vùng quét (' + esc(fmtKb(tot)) + ' ở ' + fmtN(D.ext.length) + ' loại hàng đầu). Bấm một dòng để xem các file lớn có đuôi đó.</p>';
+  s += '<table><thead><tr><th>Đuôi</th><th class="n">Dung lượng</th><th class="n">% vùng quét</th><th></th><th class="n">Số file</th></tr></thead><tbody>';
+  list.slice(0, 120).forEach(function (e) {
+    var ex = e[0].replace(/^\./, '');
+    s += '<tr><td>' + (ex ? '<button class="link" data-q="ext:' + esc(ex) + '">.' + esc(ex) + '</button>' : '<span class="mut">(không có đuôi)</span>') + '</td><td class="n"><b>' + esc(fmtKb(e[1])) + '</b></td><td class="n">' + (tot ? (e[1] * 100 / tot).toFixed(1) : 0) + '%</td><td><span class="bar3"><i style="width:' + (e[1] * 100 / max).toFixed(1) + '%"></i></span></td><td class="n">' + fmtN(e[2]) + '</td></tr>';
+  });
+  s += '</tbody></table>';
+  if (!list.length) s += '<p class="mut">Không có loại file nào khớp.</p>';
+  $('tab-types').innerHTML = s;
+}
+
+// ------------------------------------------------------------ tab: gợi ý dọn
+var grpItems = {};
+function renderClean() {
+  var groups = new Map(), freeable = 0;
+  all.forEach(function (n) {
+    if (n.gone) return;
+    var h = hintOf(n);
+    if (!h) return;
+    var ph = n.parent ? hintOf(n.parent) : null;
+    if (ph && ph.idx === h.idx) return;
+    if (Q.active && !qTest(Q, n)) return;
+    var g = groups.get(h.idx);
+    if (!g) { g = { h: h, items: [], kb: 0 }; groups.set(h.idx, g); }
+    g.items.push(n); g.kb += n.kb;
+  });
+  // tổng "xoá được" không tính trùng: chỉ lấy nút ngoài cùng
+  all.forEach(function (n) {
+    if (n.gone) return;
+    var h = hintOf(n);
+    if (!h || h.lv !== 's') return;
+    for (var p = n.parent; p; p = p.parent) { var ph = hintOf(p); if (ph && ph.lv === 's') return; }
+    freeable += n.kb;
+  });
+  var order = { s: 0, r: 1, k: 2 };
+  var list = Array.from(groups.values()).sort(function (a, b) { return order[a.h.lv] - order[b.h.lv] || b.kb - a.kb; });
+  var s = '<h2>Gợi ý dọn dẹp</h2><p class="mut">Gom thư mục theo loại (dựa trên tên đường dẫn). <b>Xoá được</b>: cache/temp sẽ tự tạo lại. <b>Xem lại</b>: cần bạn quyết định. <b>Giữ</b>: hệ thống, không nên xoá tay. Các nhóm có thể chồng lấn nhau; ước tính tổng "xoá được" (không tính trùng): <b>' + esc(fmtKb(freeable)) + '</b>. Lệnh xoá chỉ được sao chép, không tự chạy.</p>';
+  grpItems = {};
+  list.forEach(function (g, gi) {
+    var items = g.items.sort(function (a, b) { return b.kb - a.kb; });
+    grpItems[gi] = items;
+    s += '<details class="grp"' + (gi < 4 ? ' open' : '') + '><summary><span class="tag lv-' + g.h.lv + '">' + LV[g.h.lv] + '</span><b>' + esc(fmtKb(g.kb)) + '</b><span>' + hintHtml(g.h.text) + '</span><span class="mut">' + fmtN(items.length) + ' mục</span></summary><div class="body2">';
+    s += '<table><tbody>';
+    items.slice(0, 12).forEach(function (n) {
+      var cmd = rmCmd(n);
+      s += '<tr><td class="n"><b>' + esc(fmtKb(n.kb)) + '</b></td><td class="p">' + (n.isFile ? '📄 ' : '') + pathBtn(n) + '</td><td class="mut n">' + esc(ago(n.newest)) + '</td><td class="n">' + (cmd && g.h.lv !== 'k' ? '<button data-rm="' + esc(n.lc) + '" title="' + esc(cmd) + '">Chép lệnh xoá</button>' : '') + '</td></tr>';
+    });
+    s += '</tbody></table>';
+    if (items.length > 12) s += '<div class="mut">… và ' + (items.length - 12) + ' mục nhỏ hơn.</div>';
+    if (g.h.lv !== 'k') s += '<p><button data-grp="' + gi + '">Sao chép lệnh xoá cả nhóm (' + Math.min(items.length, 200) + ' mục lớn nhất)</button></p>';
+    s += '</div></details>';
+  });
+  if (!list.length) s += '<p class="mut">Không có gợi ý nào' + (Q.active ? ' khớp bộ lọc' : '') + '.</p>';
+  $('tab-clean').innerHTML = s;
+}
+
+// ------------------------------------------------------------ tab, tìm kiếm, sự kiện
+var TABS = [['overview', 'Tổng quan', renderOverview], ['tree', 'Cây thư mục', renderTree]];
+if (old) TABS.push(['changes', 'Thay đổi', renderChanges]);
+TABS.push(['files', 'File lớn', renderFiles], ['types', 'Loại file', renderTypes], ['clean', 'Gợi ý dọn', renderClean]);
+
+function renderTabs() {
+  $('tabs').innerHTML = TABS.map(function (t) {
+    return '<button data-tab="' + t[0] + '" class="' + (t[0] === S.tab ? 'on' : '') + '">' + t[1] + '</button>';
+  }).join('');
+}
+function showTab(name) {
+  S.tab = name;
+  TABS.forEach(function (t) { $('tab-' + t[0]).hidden = t[0] !== name; });
+  renderTabs();
+  TABS.forEach(function (t) { if (t[0] === name) t[2](); });
+}
+function refresh() {
+  $('qerr').hidden = !Q.err;
+  $('qerr').textContent = Q.err;
+  if (S.tab === 'overview' && Q.active) { showTab('tree'); return; }
+  var keep = S.tab === 'tree' ? vp.scrollTop : 0;
+  TABS.forEach(function (t) { if (t[0] === S.tab) t[2](); });
+  if (S.tab === 'tree') { vp.scrollTop = keep > rows.length * ROW ? 0 : keep; renderWindow(); }
+}
+function setQuery(text) {
+  $('q').value = text;
+  Q = parseQuery(text);
+  S.collapsed.clear();
+  refresh();
+}
+
+// Mở sẵn theo thứ tự dung lượng nhưng giữ màn hình đầu gọn: bỏ qua nhánh có quá nhiều thư mục con.
+function autoExpand() {
+  var budget = 40, count = tops.length, cand = tops.slice(), pops = 0;
+  while (cand.length && count < budget && pops++ < 500) {
+    var bi = 0;
+    for (var i = 1; i < cand.length; i++) if (cand[i].kb > cand[bi].kb) bi = i;
+    var n = cand.splice(bi, 1)[0];
+    if (n.isFile || !n.kids.length || n.kb < 0.01 * (D.scannedKb || 1)) continue;
+    if (count + n.kids.length > budget) continue;
+    S.expanded.add(n);
+    count += n.kids.length;
+    n.kids.forEach(function (k) { cand.push(k); });
+  }
+}
+
+function init() {
+  D.scannedKb = 0;
+  D.roots.forEach(function (r) { var n = nodes.get(r.toLowerCase()); if (n && sameDrive(n.p)) D.scannedKb += n.kb; });
+  document.title = D.title;
+  $('h1').textContent = D.title;
+  $('chips').innerHTML = chipsHtml();
+  vp = $('vp'); win_ = $('win');
+  $('o-changed-l').hidden = !old;
+  sortAll();
+  autoExpand();
+
+  var timer = null;
+  $('q').addEventListener('input', function () {
+    clearTimeout(timer);
+    var v = this.value;
+    timer = setTimeout(function () { Q = parseQuery(v); S.collapsed.clear(); refresh(); }, 140);
+  });
+  $('q').addEventListener('keydown', function (e) { if (e.key === 'Escape') { setQuery(''); this.blur(); } });
+  $('qh').addEventListener('click', function () { $('qhelp').hidden = !$('qhelp').hidden; });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === '/' && !/^(INPUT|TEXTAREA|SELECT)$/.test((e.target.tagName || ''))) { e.preventDefault(); $('q').focus(); $('q').select(); }
+  });
+
+  $('o-min').addEventListener('change', function () { S.minKb = +this.value; refresh(); });
+  $('o-compact').addEventListener('change', function () { S.compact = this.checked; refresh(); });
+  $('o-files').addEventListener('change', function () { S.showFiles = this.checked; refresh(); });
+  $('o-changed').addEventListener('change', function () {
+    S.changed = this.checked; S.collapsed.clear();
+    if (S.changed && S.sort === 'size' && old) { S.sort = 'delta'; S.dir = -1; sortAll(); }
+    refresh();
+  });
+  $('b-1').addEventListener('click', function () { rows.forEach(function (r) { if (r.n.anyKid) { if (filterActive()) S.collapsed.delete(r.n); else S.expanded.add(r.n); } }); refresh(); });
+  $('b-big').addEventListener('click', function () { all.forEach(function (n) { if (n.kb >= GB && n.kids.length) S.expanded.add(n); }); S.collapsed.clear(); refresh(); });
+  $('b-all').addEventListener('click', function () { all.forEach(function (n) { if (n.kids.length) S.expanded.add(n); }); S.collapsed.clear(); refresh(); });
+  $('b-none').addEventListener('click', function () {
+    S.expanded.clear();
+    if (filterActive()) all.forEach(function (n) { if (n.anyKid) S.collapsed.add(n); });
+    refresh();
+  });
+
+  vp.addEventListener('scroll', function () { renderWindow(); });
+  window.addEventListener('resize', function () { if (S.tab === 'tree') renderWindow(); });
+  vp.addEventListener('click', function (e) {
+    var row = e.target.closest('.row');
+    if (!row) return;
+    var r = rows[+row.getAttribute('data-i')];
+    if (!r) return;
+    if (e.target.closest('.tg')) { toggle(r.n); return; }
+    select(r.n);
+  });
+  vp.addEventListener('dblclick', function (e) {
+    var row = e.target.closest('.row');
+    if (row && rows[+row.getAttribute('data-i')]) toggle(rows[+row.getAttribute('data-i')].n);
+  });
+  vp.addEventListener('keydown', function (e) {
+    if (!rows.length) return;
+    var i = S.sel && rowIdx.has(S.sel) ? rowIdx.get(S.sel) : -1;
+    var page = Math.max(1, Math.floor(vp.clientHeight / ROW) - 1);
+    switch (e.key) {
+      case 'ArrowDown': i = Math.min(rows.length - 1, i + 1); break;
+      case 'ArrowUp': i = Math.max(0, i - 1); break;
+      case 'PageDown': i = Math.min(rows.length - 1, Math.max(0, i) + page); break;
+      case 'PageUp': i = Math.max(0, i - page); break;
+      case 'Home': i = 0; break;
+      case 'End': i = rows.length - 1; break;
+      case 'ArrowRight':
+        if (S.sel && S.sel.anyKid && !isOpen(S.sel)) { e.preventDefault(); toggle(S.sel); return; }
+        i = Math.min(rows.length - 1, i + 1); break;
+      case 'ArrowLeft':
+        if (S.sel && isOpen(S.sel)) { e.preventDefault(); toggle(S.sel); return; }
+        var p = S.sel ? S.sel.parent : null;
+        while (p && !rowIdx.has(p)) p = p.parent;
+        if (p) i = rowIdx.get(p);
+        break;
+      case 'Enter': if (S.sel) { e.preventDefault(); toggle(S.sel); } return;
+      default: return;
+    }
+    e.preventDefault();
+    if (i >= 0) select(rows[i].n, true);
+  });
+  $('thead').addEventListener('click', function (e) {
+    var h = e.target.closest('[data-sort]');
+    if (!h) return;
+    var k = h.getAttribute('data-sort');
+    if (S.sort === k) S.dir = -S.dir; else { S.sort = k; S.dir = k === 'name' ? 1 : -1; }
+    sortAll(); refresh();
+  });
+
+  document.addEventListener('click', function (e) {
+    var t = e.target.closest('[data-go],[data-cp],[data-rm],[data-grp],[data-tab],[data-q],[data-fsort],[data-fmore],[data-chg]');
+    if (!t) return;
+    if (t.hasAttribute('data-go')) {
+      reveal(nodes.get(t.getAttribute('data-go')));
+    } else if (t.hasAttribute('data-cp')) {
+      var n = nodes.get(t.getAttribute('data-cp')); if (n) copy(win(n.p), t);
+    } else if (t.hasAttribute('data-rm')) {
+      var m = nodes.get(t.getAttribute('data-rm')); var c = m && rmCmd(m);
+      if (c) copy(c, t); else window.alert('Đường dẫn có dấu nháy đặc biệt, hãy xoá bằng File Explorer.');
+    } else if (t.hasAttribute('data-grp')) {
+      var items = (grpItems[t.getAttribute('data-grp')] || []).slice(0, 200);
+      var lines = items.map(rmCmd).filter(Boolean);
+      copy(lines.join('\r\n'), t);
+    } else if (t.hasAttribute('data-tab')) {
+      showTab(t.getAttribute('data-tab'));
+    } else if (t.hasAttribute('data-q')) {
+      Q = parseQuery(t.getAttribute('data-q')); $('q').value = t.getAttribute('data-q');
+      S.fsort = 'size'; S.fdir = -1; showTab('files');
+    } else if (t.hasAttribute('data-fsort')) {
+      var k = t.getAttribute('data-fsort');
+      if (S.fsort === k) S.fdir = -S.fdir; else { S.fsort = k; S.fdir = k === 'name' ? 1 : -1; }
+      renderFiles();
+    } else if (t.hasAttribute('data-fmore')) {
+      S.fcap += 500; renderFiles();
+    } else if (t.hasAttribute('data-chg')) {
+      S.changed = true; $('o-changed').checked = true; S.sort = 'delta'; S.dir = -1; sortAll(); S.collapsed.clear(); showTab('tree');
+    }
+  });
+  renderTabs();
+  var start = D.cleanHtml ? 'overview' : 'tree';
+  showTab(start);
+  if (start === 'tree') { var first = rows.length ? rows[0].n : null; if (first) select(first); }
+}
+init();
+})();
+</script>
+</body>
+</html>
+'@
+
+function Build-Report($new, $old, $cr) {
     $title = 'Báo cáo ổ đĩa - ' + $new.Date
     if ($old) { $title += ' (so với ' + $old.Date + ')' }
-    $B.Add('<h1>' + (Get-Html $title) + '</h1>')
-    $rootList = ($new.Roots | ForEach-Object { '<code>' + (Get-Html (Get-Pretty $_)) + '</code>' }) -join ', '
-    $B.Add('<p class="meta">Quét lúc ' + (Get-Html $new.Time) + ' trong ' + $new.Seconds + 's (' + ('{0:N0}' -f $new.ScanDirs) + ' thư mục, ' + ('{0:N0}' -f $new.ScanFiles) + ' file). Vùng quét: ' + $rootList + '</p>')
+    $epoch = New-Object -TypeName DateTime -ArgumentList 1970, 1, 1, 0, 0, 0, ([DateTimeKind]::Utc)
+    $sec = [long][math]::Floor(($new.Started.ToUniversalTime() - $epoch).TotalSeconds)
 
-    # tổng quan
-    $total = Get-Html ('/ ' + (Format-Kb $new.TotalKb))
-    $freeSub = $total
-    $usedSub = $total
+    $dirRows = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($kv in $new.Dirs.GetEnumerator()) {
+        $v = $kv.Value
+        $o = -1
+        if ($old -and $old.Dirs.ContainsKey($kv.Key)) { $o = $old.Dirs[$kv.Key][0] }
+        $dirRows.Add('[' + (ConvertTo-JsPath $kv.Key) + ',' + $v[0] + ',' + $v[1] + ',' + $v[2] + ',' + $o + ']')
+    }
+    $fileRows = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($kv in $new.Files.GetEnumerator()) {
+        $o = -1
+        if ($old -and $old.Files.ContainsKey($kv.Key)) { $o = $old.Files[$kv.Key][0] }
+        $fileRows.Add('[' + (ConvertTo-JsPath $kv.Key) + ',' + $kv.Value[0] + ',' + $kv.Value[1] + ',' + $o + ']')
+    }
+    # có ở snapshot cũ mà không còn ở lần này (đã xoá hoặc nhỏ hơn ngưỡng lưu); chỉ xét trong các vùng quét lần này
     if ($old) {
-        $freeSub += ' &middot; ' + (Get-DeltaHtml ($new.FreeKb - $old.FreeKb) $true)
-        $usedSub += ' &middot; ' + (Get-DeltaHtml ($new.UsedKb - $old.UsedKb))
+        $scanRoots = [string[]]@($new.Roots)
+        foreach ($kv in $old.Dirs.GetEnumerator()) {
+            if ($new.Dirs.ContainsKey($kv.Key)) { continue }
+            if (-not (Test-UnderRoot $kv.Key $scanRoots)) { continue }
+            $dirRows.Add('[' + (ConvertTo-JsPath $kv.Key) + ',-1,0,0,' + $kv.Value[0] + ']')
+        }
+        if ($old.HasFiles) {
+            foreach ($kv in $old.Files.GetEnumerator()) {
+                if ($new.Files.ContainsKey($kv.Key)) { continue }
+                if (-not (Test-UnderRoot $kv.Key $scanRoots)) { continue }
+                $fileRows.Add('[' + (ConvertTo-JsPath $kv.Key) + ',-1,0,' + $kv.Value[0] + ']')
+            }
+        }
     }
-    $B.Add('<div class="cards">')
-    $B.Add('<div class="card"><div class="k">Dung lượng trống (' + (Get-Html $new.Drive) + ')</div><div class="v">' + (Get-Html (Format-Kb $new.FreeKb)) + '</div><div class="s">' + $freeSub + '</div></div>')
-    $B.Add('<div class="card"><div class="k">Đã dùng</div><div class="v">' + (Get-Html (Format-Kb $new.UsedKb)) + '</div><div class="s">' + $usedSub + '</div></div>')
-    $B.Add('</div>')
-
-    if ($new.FreeKb -lt $WarnFreeGb * 1024 * 1024) {
-        $B.Add('<div class="warn">Ổ đĩa chỉ còn ' + (Get-Html (Format-Kb $new.FreeKb)) + ' trống.</div>')
+    $extRows = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($e in $new.Exts) {
+        $extRows.Add('[' + (ConvertTo-JsStr $e[0]) + ',' + $e[1] + ',' + $e[2] + ']')
     }
-    if ($old -and ($old.FreeKb - $new.FreeKb) -gt $WarnDropGb * 1024 * 1024) {
-        $B.Add('<div class="warn">Mất ' + (Get-Html (Format-Kb ($old.FreeKb - $new.FreeKb))) + ' dung lượng trống kể từ ' + (Get-Html $old.Date) + '.</div>')
+    $hintRows = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($h in $Hints) {
+        $hintRows.Add('[' + (ConvertTo-JsStr $h[0]) + ',' + (ConvertTo-JsStr $h[1]) + ',' + (ConvertTo-JsStr $h[2]) + ']')
     }
 
-    if ($cr) { Add-CleanHtml $B $cr }
-
-    if ($new.Denied.Count -gt 0) {
-        $B.Add('<details class="note"><summary><b>' + $new.Denied.Count + ' thư mục không đọc được</b> (thư mục hệ thống hoặc của người dùng khác; chạy PowerShell bằng quyền Administrator để đọc thêm). Dung lượng của chúng nằm trong phần "không thấy".</summary><ul>')
-        foreach ($p in ($new.Denied | Select-Object -First 10)) { $B.Add('<li><code>' + (Get-Html (Get-Pretty $p)) + '</code></li>') }
-        if ($new.Denied.Count -gt 10) { $B.Add('<li class="more">... và ' + ($new.Denied.Count - 10) + ' thư mục khác</li>') }
-        $B.Add('</ul></details>')
-    }
-
+    $J = New-Object 'System.Collections.Generic.List[string]'
+    $J.Add('"v":2')
+    $J.Add('"title":' + (ConvertTo-JsStr $title))
+    $J.Add('"date":' + (ConvertTo-JsStr $new.Date))
+    $J.Add('"time":' + (ConvertTo-JsStr $new.Time))
+    $J.Add('"sec":' + $sec)
+    $J.Add('"seconds":' + $new.Seconds)
+    $J.Add('"drive":' + (ConvertTo-JsStr $new.Drive))
+    $J.Add('"totalKb":' + $new.TotalKb)
+    $J.Add('"freeKb":' + $new.FreeKb)
+    $J.Add('"usedKb":' + $new.UsedKb)
+    $J.Add('"scanDirs":' + $new.ScanDirs)
+    $J.Add('"scanFiles":' + $new.ScanFiles)
+    $J.Add('"roots":[' + ((@($new.Roots) | ForEach-Object { ConvertTo-JsPath $_ }) -join ',') + ']')
+    $J.Add('"fileRoots":[' + ((@($new.FileRoots) | ForEach-Object { ConvertTo-JsPath $_ }) -join ',') + ']')
+    $J.Add('"denied":[' + ((@($new.Denied) | ForEach-Object { ConvertTo-JsPath $_ }) -join ',') + ']')
+    $J.Add('"opts":{"keepMinKb":' + $KeepMinKb + ',"fileMinKb":' + $FileMinKb + ',"showMinKb":' + $ShowMinKb + ',"warnFreeKb":' + ($WarnFreeGb * 1024 * 1024) + ',"warnDropKb":' + ($WarnDropGb * 1024 * 1024) + '}')
     if ($old) {
-        $df = New-Diff $old $new $ShowMinKb
-        $changed = @($new.Roots | Where-Object { $df.D.ContainsKey($_) -and [math]::Abs($df.D[$_]) -ge $ShowMinKb })
-        $B.Add('<h2>Thay đổi theo vùng</h2>')
-        $B.Add('<p class="meta">Chỉ hiện thay đổi từ ' + (Get-Html (Format-Kb $ShowMinKb)) + ' trở lên. Đường dẫn con viết tương đối so với dòng cha; bấm vào dòng để mở/đóng nhánh.</p>')
-        if ($changed.Count -gt 0) {
-            $B.Add('<ul class="tree">')
-            foreach ($r in ($changed | Sort-Object { [math]::Abs($df.D[$_]) } -Descending)) { Add-Tree $df $r $B 0 '' }
-            $B.Add('</ul>')
-        } else {
-            $B.Add('<p class="meta">Không có thư mục nào thay đổi đáng kể.</p>')
-        }
-
-        $explained = 0L
-        foreach ($r in $new.Roots) {
-            if ($df.D.ContainsKey($r) -and (Test-SameDrive $r $new.Drive)) { $explained += $df.D[$r] }
-        }
-        $other = ($new.UsedKb - $old.UsedKb) - $explained
-        $B.Add('<p><b>Phần không thấy trong các vùng quét:</b> ' + (Get-DeltaHtml $other) + ' <span class="meta">(System Volume Information/restore point, thư mục không đọc được, ổ khác)</span></p>')
-
-        $hs = @($df.D.Keys | Where-Object { [math]::Abs($df.D[$_]) -ge $ShowMinKb -and @(Get-SigKids $df $_).Count -eq 0 })
-        $grow = @($hs | Where-Object { $df.D[$_] -gt 0 } | Sort-Object { $df.D[$_] } -Descending | Select-Object -First 15)
-        $shrink = @($hs | Where-Object { $df.D[$_] -lt 0 } | Sort-Object { $df.D[$_] } | Select-Object -First 5)
-        if ($grow.Count -gt 0) {
-            $B.Add('<h2>Điểm tăng cụ thể nhất</h2>')
-            $B.Add('<table><thead><tr><th>Tăng</th><th>Thư mục</th><th>Kích thước</th><th>Ghi chú</th></tr></thead><tbody>')
-            foreach ($p in $grow) {
-                $B.Add('<tr><td>' + (Get-DeltaHtml ($df.D[$p])) + '</td><td><code>' + (Get-Html (Get-Pretty $p)) + '</code></td><td>' + (Get-Html (Get-SizeStr $df $p)) + '</td><td class="hint">' + (Get-Html (Get-Hint $p)) + '</td></tr>')
-            }
-            $B.Add('</tbody></table>')
-        }
-        if ($shrink.Count -gt 0) {
-            $B.Add('<h2>Đã giảm</h2>')
-            $B.Add('<table><thead><tr><th>Giảm</th><th>Thư mục</th><th>Kích thước</th></tr></thead><tbody>')
-            foreach ($p in $shrink) {
-                $B.Add('<tr><td>' + (Get-DeltaHtml ($df.D[$p])) + '</td><td><code>' + (Get-Html (Get-Pretty $p)) + '</code></td><td>' + (Get-Html (Get-SizeStr $df $p)) + '</td></tr>')
-            }
-            $B.Add('</tbody></table>')
-        }
+        $hasFiles = 'false'
+        if ($old.HasFiles) { $hasFiles = 'true' }
+        $J.Add('"old":{"date":' + (ConvertTo-JsStr $old.Date) + ',"time":' + (ConvertTo-JsStr ([string]$old.Time)) + ',"freeKb":' + $old.FreeKb + ',"usedKb":' + $old.UsedKb + ',"keepMinKb":' + $old.KeepMinKb + ',"fileMinKb":' + $old.FileMinKb + ',"hasFiles":' + $hasFiles + '}')
     } else {
-        $B.Add('<p class="meta">Lần quét đầu tiên - chưa có dữ liệu để so sánh. Từ lần sau (cùng -StateDir) sẽ có báo cáo thay đổi.</p>')
+        $J.Add('"old":null')
+    }
+    $J.Add('"dirs":[' + ($dirRows -join ',') + ']')
+    $J.Add('"files":[' + ($fileRows -join ',') + ']')
+    $J.Add('"ext":[' + ($extRows -join ',') + ']')
+    $J.Add('"hints":[' + ($hintRows -join ',') + ']')
+    if ($cr) {
+        $cb = New-Object 'System.Collections.Generic.List[string]'
+        Add-CleanHtml $cb $cr
+        $J.Add('"cleanHtml":' + (ConvertTo-JsStr ($cb -join "`n")))
+    } else {
+        $J.Add('"cleanHtml":null')
     }
 
-    $B.Add('<h2>Thư mục lớn nhất hiện tại (từ 1 GB)</h2>')
-    $children = @{}
-    foreach ($p in $new.Dirs.Keys) {
-        $par = [IO.Path]::GetDirectoryName($p)
-        if ($par -and $par -ne $p) { Add-Child $children $par $p }
-    }
-    $B.Add('<ul class="tree">')
-    foreach ($r in $new.Roots) {
-        if ($new.Dirs.ContainsKey($r) -and $new.Dirs[$r] -ge $LargeMinKb) { Add-LargestNode $new $children $r 0 $B '' }
-    }
-    $B.Add('</ul>')
-
-    return (Get-HtmlDoc $title $B)
+    $json = '{' + ($J -join ',') + '}'
+    return $HtmlApp.Replace('__TITLE__', (Get-Html $title)).Replace('__DATA__', $json)
 }
 
 # ---------------------------------------------------------------- dọn dẹp (chỉ chạy khi có -Clean)
@@ -931,7 +1962,19 @@ if (-not $NoScan) {
         $sysDrive = $env:SystemDrive
         if (-not $sysDrive) { $sysDrive = 'C:' }
         $candidates = @("$sysDrive\Users", $env:ProgramData, $env:ProgramFiles, ${env:ProgramFiles(x86)},
-                        (Join-Path $env:SystemRoot 'Temp'), (Join-Path $env:SystemRoot 'SoftwareDistribution'))
+                        (Join-Path $env:SystemRoot 'Temp'), (Join-Path $env:SystemRoot 'SoftwareDistribution'),
+                        (Join-Path $env:SystemRoot 'Installer'), (Join-Path $env:SystemRoot 'Logs'), (Join-Path $env:SystemRoot 'Panther'))
+        # các thư mục ở gốc ổ đĩa ngoài mấy thư mục hệ thống (vd. C:\actions-runner, C:\hostedtoolcache, C:\temp)
+        $skipTop = @('Windows', 'Users', 'ProgramData', 'Program Files', 'Program Files (x86)', 'System Volume Information', 'Recovery',
+                     'Config.Msi', 'PerfLogs', 'Documents and Settings', '$Recycle.Bin', '$WinREAgent', '$Windows.~BT', '$Windows.~WS', '$GetCurrent', '$SysReset')
+        try {
+            foreach ($d in [IO.Directory]::GetDirectories("$sysDrive\")) {
+                if ($skipTop -contains [IO.Path]::GetFileName($d)) { continue }
+                if (([IO.File]::GetAttributes($d) -band [IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
+                $candidates += $d
+            }
+        } catch { }
+        if (Test-Admin) { $candidates += ($sysDrive + '\$Recycle.Bin') }
         $roots = @($candidates | Where-Object { $_ -and [IO.Directory]::Exists($_) } | ForEach-Object { Resolve-Root $_ } | Select-Object -Unique)
         # file lớn nằm ở gốc ổ đĩa mà bộ quét thư mục không thấy
         $extraFiles = @('pagefile.sys', 'hiberfil.sys', 'swapfile.sys' | ForEach-Object { "$sysDrive\$_" } | Where-Object { [IO.File]::Exists($_) })
@@ -944,12 +1987,11 @@ if (-not $NoScan) {
     Write-Host ('Mornintor: quét ' + ($roots -join ', '))
     $started = Get-Date
     $rootArr = [string[]]$roots
-    $keepBytes = [long]($KeepMinKb * 1024)
-    $scan = $ScanType::new($rootArr, $keepBytes, $Workers)
+    $scan = $ScanType::new($rootArr, [long]($KeepMinKb * 1024), [long]($FileMinKb * 1024), $Workers)
     $scan.Start()
     try {
         while (-not $scan.Done) {
-            Write-Progress -Activity 'Mornintor - đang quét' -Status ('{0:N0} thư mục' -f $scan.DirCount) -CurrentOperation $scan.Current
+            Write-Progress -Activity 'Mornintor - đang quét' -Status ('{0:N0} thư mục, {1:N0} file' -f $scan.DirCount, $scan.FileCount) -CurrentOperation $scan.Current
             Start-Sleep -Milliseconds 300
         }
     } finally {
@@ -958,13 +2000,27 @@ if (-not $NoScan) {
     }
     if ($scan.Error) { throw ('Quét lỗi: ' + $scan.Error) }
 
+    # kết quả của bộ quét -> bảng KB (thư mục: KB, số file, mtime; file lớn: KB, mtime)
     $dirs = @{}
-    foreach ($kv in $scan.Dirs.GetEnumerator()) { $dirs[$kv.Key] = [long][math]::Floor($kv.Value / 1024) }
+    foreach ($kv in $scan.Dirs.GetEnumerator()) {
+        $nd = $kv.Value
+        $dirs[$kv.Key] = [long[]]@([math]::Floor([double]$nd.Bytes / 1024), $nd.Files, $nd.Newest)
+    }
+    $files = @{}
+    foreach ($bf in @($scan.BigFiles | Sort-Object -Property Bytes -Descending | Select-Object -First $MaxFiles)) {
+        $files[$bf.FullPath] = [long[]]@([math]::Floor([double]$bf.Bytes / 1024), $bf.Mtime)
+    }
+    $extRows = @()
+    foreach ($kv in @($scan.Exts.GetEnumerator() | Sort-Object { $_.Value[0] } -Descending | Select-Object -First 200)) {
+        $extRows += , @($kv.Key.ToLowerInvariant(), [long][math]::Floor([double]$kv.Value[0] / 1024), [long]$kv.Value[1])
+    }
     $allRoots = @($roots)
+    $fileRoots = @()
     foreach ($f in $extraFiles) {
         try {
-            $dirs[$f] = [long][math]::Floor((New-Object System.IO.FileInfo($f)).Length / 1024)
+            $dirs[$f] = [long[]]@([math]::Floor([double](New-Object System.IO.FileInfo($f)).Length / 1024), 1, 0)
             $allRoots += $f
+            $fileRoots += $f
         } catch { }
     }
 
@@ -976,16 +2032,22 @@ if (-not $NoScan) {
     $new = [pscustomobject]@{
         Date      = $started.ToString('yyyy-MM-dd', $inv)
         Time      = $started.ToString('s', $inv)
+        Started   = $started
         Seconds   = [int][math]::Round(((Get-Date) - $started).TotalSeconds)
         Drive     = $drive
         TotalKb   = $totalKb
         FreeKb    = $freeKb
         UsedKb    = $totalKb - $freeKb
         Roots     = [string[]]$allRoots
+        FileRoots = [string[]]$fileRoots
         Dirs      = $dirs
+        Files     = $files
+        Exts      = $extRows
         Denied    = [string[]]@($scan.Denied | Sort-Object -Unique)
         ScanDirs  = $scan.DirCount
         ScanFiles = $scan.FileCount
+        KeepMinKb = $KeepMinKb
+        FileMinKb = $FileMinKb
     }
 
     # snapshot để so sánh (đọc trước khi ghi đè snapshot của hôm nay)
@@ -1009,7 +2071,7 @@ if ($NoScan) {
     $html = Build-CleanOnlyHtml $cleanResult $runDate
     $reportName = 'clean-' + $runDate.ToString('yyyy-MM-dd', $inv) + '.html'
 } else {
-    $html = Build-Html $new $old $cleanResult
+    $html = Build-Report $new $old $cleanResult
     $reportName = $new.Date + '.html'
 }
 
@@ -1034,6 +2096,7 @@ if ($new -and -not $NoSave) {
 }
 
 if ($new) {
+    Write-Host ('Quét {0:N0} thư mục, {1:N0} file trong {2} giây' -f $new.ScanDirs, $new.ScanFiles, $new.Seconds)
     Write-Host ('Trống {0} / {1} ({2})' -f (Format-Kb $new.FreeKb), (Format-Kb $new.TotalKb), $new.Drive)
     if ($old) {
         Write-Host ('So với {0}: trống {1}, đã dùng {2}' -f $old.Date, (Format-DeltaKb ($new.FreeKb - $old.FreeKb)), (Format-DeltaKb ($new.UsedKb - $old.UsedKb)))
