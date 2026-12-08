@@ -15,7 +15,7 @@ Mở PowerShell (nên mở bằng quyền Administrator để đọc được nh
 
 - Phần đầu bật TLS 1.2 (cần cho Windows cũ, vô hại với Windows mới).
 - Dùng dạng `& ([scriptblock]::Create(...))` thay vì `irm ... | iex` để truyền được tham số và không làm bẩn session.
-- `-Open` mở file HTML bằng trình duyệt khi xong. Bỏ đi nếu chỉ cần đường dẫn file (được in ở dòng cuối).
+- `-Open` mở file HTML bằng Chrome khi xong. Bỏ đi nếu chỉ cần đường dẫn file (được in ở dòng cuối).
 - Muốn cố định phiên bản: thay `win-scan` trong link bằng mã commit.
 
 Truyền tham số: thêm sau lệnh, ví dụ `... -Path D:\ -ShowMinMB 100 -Out C:\temp\disk.html`.
@@ -24,7 +24,7 @@ Truyền tham số: thêm sau lệnh, ví dụ `... -Path D:\ -ShowMinMB 100 -Ou
 |---|---|---|
 | `-Path` | Thư mục/ổ cần quét (nhiều giá trị cách nhau dấu phẩy) | `C:\Users`, `ProgramData`, `Program Files` (+x86), `Windows\Temp`, `Windows\SoftwareDistribution`, và `pagefile.sys`/`hiberfil.sys`/`swapfile.sys` |
 | `-Out` | Đường dẫn file HTML | `%LOCALAPPDATA%\Mornintor\reports\<ngày>.html` (kèm `latest.html`) |
-| `-Open` | Mở file HTML sau khi quét | tắt |
+| `-Open` | Mở file HTML bằng Chrome sau khi quét (không thấy Chrome thì dùng trình duyệt mặc định) | tắt |
 | `-Vs` | Ngày snapshot cũ để so sánh (`yyyy-MM-dd`) | snapshot ngay trước hôm nay |
 | `-StateDir` | Nơi lưu snapshot + report | `%LOCALAPPDATA%\Mornintor` |
 | `-NoSave` | Không lưu snapshot (HTML vẫn ghi) | tắt |

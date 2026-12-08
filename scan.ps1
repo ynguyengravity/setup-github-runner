@@ -24,7 +24,7 @@
   Đường dẫn file HTML xuất ra. Mặc định: <StateDir>\reports\<ngày>.html (kèm bản sao latest.html).
 
 .PARAMETER Open
-  Mở file HTML bằng trình duyệt mặc định sau khi quét xong.
+  Mở file HTML bằng Chrome sau khi quét xong (không thấy Chrome thì dùng trình duyệt mặc định).
 
 .PARAMETER NoSave
   Không lưu snapshot (lần sau sẽ không có gì để so sánh). File HTML vẫn được ghi.
@@ -699,6 +699,23 @@ if ($old) {
 Write-Host ('Report HTML: ' + $outFile)
 if (-not $NoSave) { Write-Host ('Snapshot: ' + $dataDir) }
 if ($Open) {
-    try { Start-Process -FilePath $outFile } catch { Write-Warning ('Không mở được trình duyệt: ' + $_.Exception.Message) }
+    # ưu tiên Chrome, không thấy thì mở bằng trình duyệt mặc định
+    $candidates = @()
+    foreach ($hive in 'HKLM', 'HKCU') {
+        $v = (Get-ItemProperty -Path ($hive + ':\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\chrome.exe') -ErrorAction SilentlyContinue).'(default)'
+        if ($v) { $candidates += $v }
+    }
+    $candidates += "$env:ProgramFiles\Google\Chrome\Application\chrome.exe", "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe", "$env:LOCALAPPDATA\Google\Chrome\Application\chrome.exe"
+    $chrome = $candidates | Where-Object { $_ -and [IO.File]::Exists($_) } | Select-Object -First 1
+    try {
+        if ($chrome) {
+            Start-Process -FilePath $chrome -ArgumentList ('"' + $outFile + '"')
+        } else {
+            Write-Warning 'Không thấy Chrome, mở bằng trình duyệt mặc định.'
+            Start-Process -FilePath $outFile
+        }
+    } catch {
+        Write-Warning ('Không mở được trình duyệt: ' + $_.Exception.Message)
+    }
 }
 Write-Output $outFile
