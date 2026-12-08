@@ -62,7 +62,7 @@ $RetentionDays = 90
 $WarnFreeGb = 30         # cảnh báo nếu ổ trống dưới mức này
 $WarnDropGb = 5          # cảnh báo nếu giảm hơn mức này so với lần trước
 $LargeMinKb = 1024 * 1024
-$LargeDepth = 3
+$LargeDepth = 4          # số cấp hiển thị (sau khi gộp chuỗi 1 nhánh)
 $HomeDir = [Environment]::GetFolderPath('UserProfile')
 
 # (regex, giải thích / gợi ý dọn) - khớp mẫu đầu tiên
@@ -82,7 +82,7 @@ $Hints = @(
     @('[\\/]Windows[\\/]Temp|[\\/]AppData[\\/]Local[\\/]Temp', 'Temp - xoá được (đóng ứng dụng trước)'),
     @('[\\/]Microsoft[\\/]VisualStudio|[\\/]Microsoft Visual Studio|[\\/]\.vs$', 'Visual Studio - cache/component, dọn bằng Visual Studio Installer'),
     @('[\\/]AppData[\\/](Local|Roaming)[\\/](Code|Cursor)[\\/]', 'VS Code/Cursor - CachedData, workspaceStorage xoá được'),
-    @('[\\/](Google[\\/]Chrome|Microsoft[\\/]Edge|BraveSoftware|Mozilla[\\/]Firefox)[\\/]', 'Dữ liệu trình duyệt - clear cache/profile cũ'),
+    @('[\\/]AppData[\\/].*[\\/](Google[\\/]Chrome|Microsoft[\\/]Edge|BraveSoftware|Mozilla[\\/]Firefox)([\\/]|$)', 'Dữ liệu trình duyệt - clear cache/profile cũ'),
     @('[\\/]Slack|[\\/]Microsoft[\\/]Teams|[\\/]Packages[\\/].*Teams|[\\/]discord|[\\/]Zoom', 'Cache chat/meeting app - clear cache trong app'),
     @('[\\/]OneDrive', 'OneDrive - chuột phải > Free up space để chuyển sang online-only'),
     @('[\\/]Downloads', 'Downloads - kiểm tra file tải về'),
@@ -145,6 +145,7 @@ namespace Mornintor
         public readonly ConcurrentDictionary<string, long> Dirs = new ConcurrentDictionary<string, long>(StringComparer.OrdinalIgnoreCase);
         public readonly ConcurrentBag<string> Denied = new ConcurrentBag<string>();
         public long DirCount;
+        public long FileCount;
         public volatile string Current = "";
         public volatile bool Done;
         public volatile bool Cancel;
@@ -210,6 +211,7 @@ namespace Mornintor
             Interlocked.Increment(ref DirCount);
             if (depth <= 3) Current = Key(dir);
             long total = 0;
+            long files = 0;
             List<string> subs = new List<string>();
             try
             {
@@ -224,6 +226,7 @@ namespace Mornintor
                     }
                     else if ((a & CloudOnly) == 0)
                     {
+                        files++;
                         try { total += ((FileInfo)e).Length; }
                         catch (IOException) { }
                     }
@@ -232,6 +235,8 @@ namespace Mornintor
             catch (UnauthorizedAccessException) { Denied.Add(Key(dir)); }
             catch (System.Security.SecurityException) { Denied.Add(Key(dir)); }
             catch (IOException) { }   // thư mục biến mất giữa chừng, đường dẫn quá dài...
+
+            Interlocked.Add(ref FileCount, files);
 
             if (depth < SplitDepth && subs.Count > 1)
             {
@@ -393,7 +398,7 @@ function Get-DeltaHtml([long]$kb, [bool]$goodUp = $false) {
 function Get-LineHtml([string]$lead, [string]$label, [string]$size, [string]$hint) {
     $h = $lead + ' <code>' + (Get-Html $label) + '</code>'
     if ($size) { $h += ' <span class="size">' + (Get-Html $size) + '</span>' }
-    if ($hint) { $h += ' <span class="hint">' + (Get-Html $hint) + '</span>' }
+    if ($hint) { $h += ' <span class="hint">' + ((Get-Html $hint) -replace '`([^`]+)`', '<code>$1</code>') + '</span>' }
     return $h
 }
 
@@ -429,23 +434,28 @@ function Add-Tree($df, [string]$p, $buf, [int]$depth, [string]$parent) {
     $buf.Add('</ul></details></li>')
 }
 
-function Add-LargestNode($new, $children, [string]$p, [int]$level, $buf) {
-    if ($level -eq 0) { $label = Get-Pretty $p } else { $label = [IO.Path]::GetFileName($p) }
+function Add-LargestNode($new, $children, [string]$p, [int]$level, $buf, [string]$parent) {
+    # gộp chuỗi thư mục chỉ có 1 nhánh con chiếm >=90% dung lượng
+    while ($true) {
+        $kids = @()
+        if ($children.ContainsKey($p)) {
+            $kids = @($children[$p] |
+                Where-Object { $_ -ne $p -and $new.Dirs[$_] -ge $LargeMinKb } |
+                Sort-Object { $new.Dirs[$_] } -Descending)
+        }
+        if ($kids.Count -eq 1 -and $new.Dirs[$kids[0]] -ge 0.9 * $new.Dirs[$p]) { $p = $kids[0]; continue }
+        break
+    }
+    if ($parent) { $label = $p.Substring($parent.Length).TrimStart([char[]]'\/') } else { $label = Get-Pretty $p }
     $lead = '<span class="big">' + (Get-Html (Format-Kb ($new.Dirs[$p]))) + '</span>'
     $line = Get-LineHtml $lead $label '' (Get-Hint $p)
-    $kids = @()
-    if ($level -lt $LargeDepth -and $children.ContainsKey($p)) {
-        $kids = @($children[$p] |
-            Where-Object { $_ -ne $p -and $new.Dirs[$_] -ge $LargeMinKb } |
-            Sort-Object { $new.Dirs[$_] } -Descending |
-            Select-Object -First $MaxChildren)
-    }
+    if ($level -ge $LargeDepth) { $kids = @() }
     if ($kids.Count -eq 0) {
         $buf.Add('<li>' + $line + '</li>')
         return
     }
     $buf.Add('<li><details open><summary>' + $line + '</summary><ul>')
-    foreach ($k in $kids) { Add-LargestNode $new $children $k ($level + 1) $buf }
+    foreach ($k in ($kids | Select-Object -First $MaxChildren)) { Add-LargestNode $new $children $k ($level + 1) $buf $p }
     $buf.Add('</ul></details></li>')
 }
 
@@ -489,7 +499,7 @@ function Build-Html($new, $old) {
     if ($old) { $title += ' (so với ' + $old.Date + ')' }
     $B.Add('<h1>' + (Get-Html $title) + '</h1>')
     $rootList = ($new.Roots | ForEach-Object { '<code>' + (Get-Html (Get-Pretty $_)) + '</code>' }) -join ', '
-    $B.Add('<p class="meta">Quét lúc ' + (Get-Html $new.Time) + ' trong ' + $new.Seconds + 's. Vùng quét: ' + $rootList + '</p>')
+    $B.Add('<p class="meta">Quét lúc ' + (Get-Html $new.Time) + ' trong ' + $new.Seconds + 's (' + ('{0:N0}' -f $new.ScanDirs) + ' thư mục, ' + ('{0:N0}' -f $new.ScanFiles) + ' file). Vùng quét: ' + $rootList + '</p>')
 
     # tổng quan
     $total = Get-Html ('/ ' + (Format-Kb $new.TotalKb))
@@ -569,7 +579,7 @@ function Build-Html($new, $old) {
     }
     $B.Add('<ul class="tree">')
     foreach ($r in $new.Roots) {
-        if ($new.Dirs.ContainsKey($r) -and $new.Dirs[$r] -ge $LargeMinKb) { Add-LargestNode $new $children $r 0 $B }
+        if ($new.Dirs.ContainsKey($r) -and $new.Dirs[$r] -ge $LargeMinKb) { Add-LargestNode $new $children $r 0 $B '' }
     }
     $B.Add('</ul>')
 
@@ -655,6 +665,8 @@ $new = [pscustomobject]@{
     Roots   = [string[]]$allRoots
     Dirs    = $dirs
     Denied  = [string[]]@($scan.Denied | Sort-Object -Unique)
+    ScanDirs  = $scan.DirCount
+    ScanFiles = $scan.FileCount
 }
 
 # snapshot để so sánh (đọc trước khi ghi đè snapshot của hôm nay)
