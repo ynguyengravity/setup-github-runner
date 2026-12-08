@@ -6,7 +6,9 @@ set -e
 # Tất cả biến đọc từ env trước, fallback về giá trị mặc định
 SOURCE_CONTAINER_ID="${SOURCE_CONTAINER_ID:-100}"
 GITHUB_RUNNER_URL="${GITHUB_RUNNER_URL:-https://github.com/actions/runner/releases/download/v2.338.0/actions-runner-linux-x64-2.338.0.tar.gz}"
-RUNNER_LABELS="${RUNNER_LABELS:-vn-gaqc-docker,test-setup}"
+RUNNER_LABELS="${RUNNER_LABELS:-vn-gaqc-docker}"          # label chung cho mọi runner
+# Label thêm cho đúng 1 runner mỗi LXC (runner số 1): mỗi LXC có runner thì có đúng 1 runner mang label này
+VPN_RUNNER_LABEL="${VPN_RUNNER_LABEL:-vn-vpnqc-docker}"
 RUNNER_GROUP="${RUNNER_GROUP:-VN-Team}"
 ORGNAME="${ORGNAME:-Gravity-Global}"
 # Optional resource overrides for the clone (empty = inherit from template)
@@ -20,6 +22,11 @@ CURRENT_DATE=$(date +%Y%m%d)
 
 if ! [[ "$RUNNERS_PER_CT" =~ ^[1-9][0-9]*$ ]]; then
     echo "ERROR: RUNNERS_PER_CT phải là số nguyên dương: '$RUNNERS_PER_CT'" >&2
+    exit 1
+fi
+# VPN_RUNNER_LABEL nằm trong RUNNER_LABELS thì mọi runner đều mang nó, không còn "đúng 1 runner mỗi LXC"
+if [[ ",${RUNNER_LABELS}," == *",${VPN_RUNNER_LABEL},"* ]]; then
+    echo "ERROR: VPN_RUNNER_LABEL '${VPN_RUNNER_LABEL}' không được nằm trong RUNNER_LABELS '${RUNNER_LABELS}'" >&2
     exit 1
 fi
 
@@ -84,7 +91,7 @@ sanitize_container_config() {
 
 log "-- Cloning GitHub Actions runner from template container ID: ${SOURCE_CONTAINER_ID}"
 log "-- Setting up runner for Organization: ${ORGNAME}"
-log "-- Using runner labels: ${RUNNER_LABELS}"
+log "-- Using runner labels: ${RUNNER_LABELS} (+${VPN_RUNNER_LABEL} on runner 1 only)"
 log "-- Using runner group: ${RUNNER_GROUP}"
 log "-- Date: ${CURRENT_DATE}"
 
@@ -215,7 +222,12 @@ for i in $(seq 1 "$RUNNERS_PER_CT"); do
         RUNNER_NAME=${CT_HOSTNAME}-${i}
     fi
     RUNNER_NAMES+=("$RUNNER_NAME")
-    log "-- Installing GitHub Actions runner ${i}/${RUNNERS_PER_CT}: ${RUNNER_NAME} (${RUNNER_DIR})"
+    if [ "$i" -eq 1 ]; then
+        LABELS="${RUNNER_LABELS},${VPN_RUNNER_LABEL}"
+    else
+        LABELS="${RUNNER_LABELS}"
+    fi
+    log "-- Installing GitHub Actions runner ${i}/${RUNNERS_PER_CT}: ${RUNNER_NAME} (${RUNNER_DIR}) labels: ${LABELS}"
     pct exec $NEW_PCTID -- bash -c "
         set -e
         export LANG=en_US.UTF-8
@@ -231,7 +243,7 @@ for i in $(seq 1 "$RUNNERS_PER_CT"); do
             --url ${RUNNER_URL} \
             --token ${RUNNER_TOKEN} \
             --name ${RUNNER_NAME} \
-            --labels ${RUNNER_LABELS} \
+            --labels ${LABELS} \
             --runnergroup '${RUNNER_GROUP}'
 
         # svc.sh install enables the unit and writes its name to .service
@@ -268,7 +280,7 @@ fi
 log "-- Setup completed successfully!"
 log "-- Container ID: $NEW_PCTID is now running GitHub Actions runner for $ORGNAME"
 log "-- Runner name(s): ${RUNNER_NAMES[*]}"
-log "-- Runner labels: ${RUNNER_LABELS}"
+log "-- Runner labels: ${RUNNER_LABELS} (+${VPN_RUNNER_LABEL} on ${RUNNER_NAMES[0]})"
 log "-- Runner group: ${RUNNER_GROUP}"
 log "-- Auto-start enabled: Container will start automatically when Proxmox boots"
 if [ "$SOURCE_WAS_RUNNING" = true ]; then

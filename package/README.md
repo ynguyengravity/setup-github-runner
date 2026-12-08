@@ -38,7 +38,9 @@ Nâng cấp: cài `.deb` mới (config giữ nguyên). Gỡ: `apt remove lxc-run
 
 Biến môi trường ghi đè config: `PCT_CORES=6 lxc-runner clone 2`.
 
-`RUNNERS_PER_CT=N` (>1): mỗi LXC chạy N runner (`/root/actions-runner-<i>`, tên `<hostname>-<i>`), dùng chung CPU/RAM/disk/Docker/port. `MAX_RUNNERS` đếm **LXC**. Không đặt = 1 runner/LXC như cũ.
+`RUNNERS_PER_CT=N` (>1): mỗi LXC chạy N runner (`/root/actions-runner-<i>`, tên `<hostname>-<i>`), dùng chung CPU/RAM/disk/Docker/port. `MAX_RUNNERS` đếm **LXC**. Không đặt = 1 runner/LXC như cũ. Config mẫu: `RUNNERS_PER_CT=2`.
+
+Labels: mọi runner mang `RUNNER_LABELS` (mẫu: `vn-gaqc-docker`); riêng runner số 1 của mỗi LXC mang thêm `VPN_RUNNER_LABEL` (mặc định `vn-vpnqc-docker`) → mỗi LXC có đúng 1 runner nhận job `vn-vpnqc-docker` (`RUNNERS_PER_CT=1` thì runner duy nhất mang cả hai). Đặt `VPN_RUNNER_LABEL` trong `RUNNER_LABELS` bị từ chối (`clone.sh` exit 1, `recycle` exit 2). Chỉ áp cho LXC clone mới; LXC cũ giữ labels cũ cho tới khi bị thay.
 
 ## Recycle hoạt động thế nào
 

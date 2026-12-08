@@ -59,6 +59,9 @@ PCT_STORAGE="${PCT_STORAGE:-local-lvm2}"
 FILL_TO_MAX="${FILL_TO_MAX:-0}"             # 1 = clone thêm cho đủ MAX_RUNNERS
 MAX_CLONES_PER_RUN="${MAX_CLONES_PER_RUN:-2}"
 RUNNERS_PER_CT="${RUNNERS_PER_CT:-1}"
+# Chỉ để kiểm tra cấu hình (cùng mặc định với clone.sh): VPN_RUNNER_LABEL không được nằm trong RUNNER_LABELS
+RUNNER_LABELS="${RUNNER_LABELS:-vn-gaqc-docker}"
+VPN_RUNNER_LABEL="${VPN_RUNNER_LABEL:-vn-vpnqc-docker}"
 MAX_DRAINING="${MAX_DRAINING:-$MAX_REBUILDS_PER_RUN}"   # số container drain chờ job xong cùng lúc
 NIGHTLY_REBUILD="${NIGHTLY_REBUILD:-0}"     # 1 = rebuild đêm container disk > NIGHTLY_DISK_THRESHOLD
 NIGHTLY_HOURS="${NIGHTLY_HOURS:-21-6}"
@@ -670,6 +673,11 @@ info "Recycle: threshold ${DISK_THRESHOLD}%, clean target ${CLEAN_TARGET}%, dry-
 
 if ! [[ "$RUNNERS_PER_CT" =~ ^[1-9][0-9]*$ ]]; then
     err "RUNNERS_PER_CT phải là số nguyên dương: '$RUNNERS_PER_CT'"
+    exit 2
+fi
+# clone.sh từ chối cấu hình này; kiểm tra sớm để không xóa LXC cũ rồi mới thấy clone lỗi
+if [[ ",${RUNNER_LABELS}," == *",${VPN_RUNNER_LABEL},"* ]]; then
+    err "VPN_RUNNER_LABEL '${VPN_RUNNER_LABEL}' không được nằm trong RUNNER_LABELS '${RUNNER_LABELS}'"
     exit 2
 fi
 if ! [[ "$RUN_TIME_BUDGET_MIN" =~ ^[1-9][0-9]*$ ]]; then
