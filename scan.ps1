@@ -635,8 +635,8 @@ function Get-Html([string]$s) {
 # chuỗi JSON: thoát \ " ký tự điều khiển, và < > & để chuỗi nhúng trong <script> không bị cắt ngang
 function ConvertTo-JsStr([string]$s) {
     $r = $s.Replace('\', '\\').Replace('"', '\"')
-    if ($r -match '[\u0000-\u001f<>&  ]') {
-        $r = [regex]::Replace($r, '[\u0000-\u001f<>&  ]', { param($m) '\u{0:x4}' -f [int][char]$m.Value })
+    if ($r -match '[\u0000-\u001f<>&\u2028\u2029]') {
+        $r = [regex]::Replace($r, '[\u0000-\u001f<>&\u2028\u2029]', { param($m) '\u{0:x4}' -f [int][char]$m.Value })
     }
     return '"' + $r + '"'
 }
@@ -914,12 +914,19 @@ var fileKb = D.opts.fileMinKb;
 var nodes = new Map(), all = [], fileNodes = [], tops = [];
 var fileRoots = new Set((D.fileRoots || []).map(function (p) { return p.toLowerCase(); }));
 
+// Vùng không nằm trong các vùng quét của snapshot cũ thì không có gì để so sánh (không tính là "mới")
+var oldRoots = old && old.roots && old.roots.length ? old.roots.map(function (r) { return r.toLowerCase().replace(/\/$/, ''); }) : null;
+function inOldRoots(lc) {
+  if (!oldRoots) return true;
+  for (var i = 0; i < oldRoots.length; i++) if (lc === oldRoots[i] || lc.indexOf(oldRoots[i] + '/') === 0) return true;
+  return false;
+}
 function addNode(p, kb, files, newest, okb, isFile, thrNew, thrOld) {
   var lc = p.toLowerCase();
   if (nodes.has(lc)) return;
   var n = { p: p, lc: lc, name: '', nl: '', kb: kb < 0 ? 0 : kb, okb: okb, files: files, newest: newest, isFile: isFile,
     gone: kb < 0, kids: [], parent: null, delta: null, isNew: false, h: undefined, vis: false, hit: false, anyKid: false };
-  if (old) {
+  if (old && inOldRoots(lc)) {
     if (kb >= 0 && okb >= 0) n.delta = kb - okb;
     else if (kb >= 0) { if (kb >= thrOld) { n.delta = kb; n.isNew = true; } }
     else if (okb >= thrNew) n.delta = -okb;
@@ -1355,7 +1362,14 @@ function renderChanges() {
   var el = $('tab-changes');
   if (!old) { el.innerHTML = '<p class="mut">Lần quét đầu tiên, chưa có dữ liệu để so sánh. Từ lần sau (cùng -StateDir) sẽ có báo cáo thay đổi.</p>'; return; }
   var explained = 0;
-  D.roots.forEach(function (r) { var n = nodes.get(r.toLowerCase()); if (n && sameDrive(n.p) && n.delta !== null) explained += n.delta; });
+  var seen = {};
+  D.roots.concat(old.roots || []).forEach(function (r) {
+    var k = r.toLowerCase();
+    if (seen[k]) return;
+    seen[k] = true;
+    var n = nodes.get(k);
+    if (n && sameDrive(n.p) && n.delta !== null) explained += n.delta;
+  });
   var other = (D.usedKb - old.usedKb) - explained;
   var s = '<h2>Thay đổi so với ' + esc(old.date) + '</h2><div class="cards">';
   s += '<div class="card"><div class="k">Dung lượng trống</div><div class="v">' + dHtml(D.freeKb - old.freeKb, true) + '</div><div class="s">' + esc(fmtKb(old.freeKb)) + ' &rarr; ' + esc(fmtKb(D.freeKb)) + '</div></div>';
@@ -1441,7 +1455,7 @@ var grpItems = {};
 function renderClean() {
   var groups = new Map(), freeable = 0;
   all.forEach(function (n) {
-    if (n.gone) return;
+    if (n.gone || n.kb < 1024) return;
     var h = hintOf(n);
     if (!h) return;
     var ph = n.parent ? hintOf(n.parent) : null;
@@ -1716,11 +1730,11 @@ function Build-Report($new, $old, $cr) {
     $J.Add('"roots":[' + ((@($new.Roots) | ForEach-Object { ConvertTo-JsPath $_ }) -join ',') + ']')
     $J.Add('"fileRoots":[' + ((@($new.FileRoots) | ForEach-Object { ConvertTo-JsPath $_ }) -join ',') + ']')
     $J.Add('"denied":[' + ((@($new.Denied) | ForEach-Object { ConvertTo-JsPath $_ }) -join ',') + ']')
-    $J.Add('"opts":{"keepMinKb":' + $KeepMinKb + ',"fileMinKb":' + $FileMinKb + ',"showMinKb":' + $ShowMinKb + ',"warnFreeKb":' + ($WarnFreeGb * 1024 * 1024) + ',"warnDropKb":' + ($WarnDropGb * 1024 * 1024) + '}')
+    $J.Add('"opts":{"keepMinKb":' + $new.KeepMinKb + ',"fileMinKb":' + $new.FileMinKb + ',"showMinKb":' + $ShowMinKb + ',"warnFreeKb":' + ($WarnFreeGb * 1024 * 1024) + ',"warnDropKb":' + ($WarnDropGb * 1024 * 1024) + '}')
     if ($old) {
         $hasFiles = 'false'
         if ($old.HasFiles) { $hasFiles = 'true' }
-        $J.Add('"old":{"date":' + (ConvertTo-JsStr $old.Date) + ',"time":' + (ConvertTo-JsStr ([string]$old.Time)) + ',"freeKb":' + $old.FreeKb + ',"usedKb":' + $old.UsedKb + ',"keepMinKb":' + $old.KeepMinKb + ',"fileMinKb":' + $old.FileMinKb + ',"hasFiles":' + $hasFiles + '}')
+        $J.Add('"old":{"date":' + (ConvertTo-JsStr $old.Date) + ',"time":' + (ConvertTo-JsStr ([string]$old.Time)) + ',"freeKb":' + $old.FreeKb + ',"usedKb":' + $old.UsedKb + ',"keepMinKb":' + $old.KeepMinKb + ',"fileMinKb":' + $old.FileMinKb + ',"hasFiles":' + $hasFiles + ',"roots":[' + ((@($old.Roots) | ForEach-Object { ConvertTo-JsPath $_ }) -join ',') + ']}')
     } else {
         $J.Add('"old":null')
     }
@@ -1982,6 +1996,16 @@ if (-not $NoScan) {
     foreach ($r in $roots) {
         if (-not [IO.Directory]::Exists($r)) { throw "Không thấy thư mục: $r" }
     }
+    # vùng nằm trong vùng khác (hoặc trùng) thì bỏ, nếu không file bị đếm đôi
+    $kept = @()
+    foreach ($r in $roots) {
+        $nested = $false
+        foreach ($o in $roots) {
+            if ($o -ne $r -and (Test-UnderRoot $r ([string[]]@($o)))) { $nested = $true }
+        }
+        if (-not $nested -and ($kept -notcontains $r)) { $kept += $r }
+    }
+    $roots = $kept
     if ($roots.Count -eq 0) { throw 'Không có vùng quét nào. Dùng -Path để chỉ định thư mục hoặc ổ đĩa.' }
 
     Write-Host ('Mornintor: quét ' + ($roots -join ', '))
@@ -2013,6 +2037,12 @@ if (-not $NoScan) {
     $extRows = @()
     foreach ($kv in @($scan.Exts.GetEnumerator() | Sort-Object { $_.Value[0] } -Descending | Select-Object -First 200)) {
         $extRows += , @($kv.Key.ToLowerInvariant(), [long][math]::Floor([double]$kv.Value[0] / 1024), [long]$kv.Value[1])
+    }
+    # quá $MaxFiles file lớn thì chỉ giữ các file lớn nhất: ngưỡng thực tế cao hơn -FileMinMB, ghi đúng để so sánh không báo nhầm "mới/đã xoá"
+    $fileMinEff = $FileMinKb
+    if ($scan.BigFiles.Count -gt $MaxFiles -and $files.Count -gt 0) {
+        $minKept = ($files.Values | ForEach-Object { $_[0] } | Measure-Object -Minimum).Minimum
+        $fileMinEff = [long][math]::Max([double]$FileMinKb, [double]$minKept + 1)
     }
     $allRoots = @($roots)
     $fileRoots = @()
@@ -2047,7 +2077,7 @@ if (-not $NoScan) {
         ScanDirs  = $scan.DirCount
         ScanFiles = $scan.FileCount
         KeepMinKb = $KeepMinKb
-        FileMinKb = $FileMinKb
+        FileMinKb = $fileMinEff
     }
 
     # snapshot để so sánh (đọc trước khi ghi đè snapshot của hôm nay)
