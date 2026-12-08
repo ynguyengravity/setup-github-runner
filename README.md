@@ -28,6 +28,11 @@ Truyền tham số: thêm sau lệnh, ví dụ `... -Path D:\ -ShowMinMB 100 -Ou
 | `-Vs` | Ngày snapshot cũ để so sánh (`yyyy-MM-dd`) | snapshot ngay trước hôm nay |
 | `-StateDir` | Nơi lưu snapshot + report | `%LOCALAPPDATA%\Mornintor` |
 | `-NoSave` | Không lưu snapshot (HTML vẫn ghi) | tắt |
+| `-Clean` | Dọn các thứ xoá được (xem mục *Dọn dẹp*) | tắt |
+| `-CleanItems` | Mục cần dọn: `temp, npm, chrome-model, firefox-cache, wu, devcache, hibernate`, hoặc `all` | `temp, npm, chrome-model, firefox-cache, wu` |
+| `-DryRun` | Chỉ đo dung lượng sẽ giải phóng, không xoá gì (cùng `-Clean`) | tắt |
+| `-Yes` | Không hỏi xác nhận (cùng `-Clean`) | tắt |
+| `-NoScan` | Chỉ dọn, bỏ qua bước quét ổ đĩa (cùng `-Clean`) | tắt |
 | `-ShowMinMB` | Chỉ hiện thay đổi từ mức này trở lên | 50 |
 | `-KeepMinMB` | Chỉ lưu thư mục từ mức này trở lên vào snapshot | 10 |
 | `-Workers` | Số luồng quét song song | 8 |
@@ -43,6 +48,40 @@ Một file tự chứa (CSS inline, không gọi gì ra ngoài, có dark mode):
 - **Thư mục lớn nhất hiện tại** (≥ 1 GB).
 
 Lần quét đầu tiên chưa có gì để so sánh, chỉ có tổng quan và thư mục lớn nhất.
+
+## Dọn dẹp (`-Clean`, tắt mặc định)
+
+Xoá các thứ an toàn để xoá, rút ra từ kết quả quét thực tế. Chạy **trước** khi quét nên report và snapshot phản ánh trạng thái sau khi dọn, và report có thêm mục **Đã dọn**.
+
+| Mục | Xoá gì | Mặc định | Cần Admin |
+|---|---|---|---|
+| `temp` | `%TEMP%`: chỉ file cũ hơn 1 ngày (thư mục `scoped_dir*` của Chrome/chromedriver, ...) | có | không |
+| `npm` | cache npm (`%LOCALAPPDATA%\npm-cache\_cacache`) | có | không |
+| `chrome-model` | model AI on-device của Chrome (`Chrome\User Data\OptGuideOnDeviceModel`) | có | không |
+| `firefox-cache` | `cache2` trong mọi profile Firefox | có | không |
+| `wu` | `C:\Windows\SoftwareDistribution\Download` (dừng rồi bật lại dịch vụ `wuauserv`, `bits`) | có | có |
+| `devcache` | `~\.cache\selenium` và `~\.cache\puppeteer` (lần chạy test sau phải tải lại vài GB) | không | không |
+| `hibernate` | `powercfg /h off` (xoá `hiberfil.sys`, tắt luôn Fast Startup) | không | có |
+
+```powershell
+# xem trước, không xoá gì, không quét (nhanh)
+... -Clean -DryRun -NoScan -Open
+
+# dọn mặc định, có hỏi y/N, rồi quét và so sánh
+... -Clean -Open
+
+# chạy không tương tác trên nhiều máy: dọn mặc định + cả cache Selenium/Puppeteer, bỏ quét
+... -Clean -Yes -NoScan -CleanItems temp,npm,chrome-model,firefox-cache,wu,devcache
+```
+
+(`...` là phần lệnh tải script ở mục *Chạy*.)
+
+Các lớp bảo vệ:
+- Chỉ xoá đúng các đường dẫn trong bảng trên, tính từ biến môi trường của user đang chạy. Từ chối gốc ổ đĩa; từ chối `%TEMP%` nếu tên thư mục không có `tmp`/`temp`.
+- Không đi theo symlink/junction: nếu gặp, chỉ gỡ chính liên kết, không đụng vào nơi nó trỏ tới.
+- File đang được dùng thì bỏ qua và đếm vào ghi chú, không báo lỗi. Đóng trình duyệt và dừng job Selenium/Puppeteer trước thì xoá được nhiều hơn.
+- Mặc định liệt kê dung lượng từng mục rồi hỏi `y/N`. Chạy không tương tác phải thêm `-Yes`, nếu không script dừng với thông báo rõ ràng.
+- `node_modules` của project cũ **không** nằm trong danh sách, vì cần người chọn project nào còn dùng: `npx npkill -d $env:USERPROFILE\projects`.
 
 ## Dữ liệu và quyền riêng tư
 
@@ -61,4 +100,6 @@ Lần quét đầu tiên chưa có gì để so sánh, chỉ có tổng quan và
 
 ## Trạng thái kiểm chứng
 
-⚠️ **Chưa chạy thử trên Windows, và chưa chạy thử ở bất kỳ đâu**: script được viết trên macOS không có PowerShell, nên chỉ mới rà soát bằng mắt (cú pháp PowerShell 5.1, C# 5 cho `Add-Type`). Các điểm cần xác nhận khi chạy lần đầu: biên dịch C#, P/Invoke `FindFirstFileW` (phân biệt junction với thư mục OneDrive), đường dẫn dài `\\?\`, hiển thị tiếng Việt trên console, và file HTML.
+✅ Phần **quét + report HTML** đã chạy thật trên 1 máy Windows (2026-12-08): biên dịch C# được, ra snapshot và file HTML đúng; quét `C:\Users`, `ProgramData`, `Program Files` mất 545s (chưa rõ nguyên nhân chậm).
+
+⚠️ **Chưa chạy thử trên Windows**: so sánh 2 snapshot (cần chạy lần 2), mở bằng Chrome, và toàn bộ phần **`-Clean`** (xoá file, dừng/bật dịch vụ, `powercfg`). Script được viết trên macOS không có PowerShell nên các phần này chỉ mới rà soát bằng mắt. Lần đầu dùng `-Clean` trên một máy mới, hãy chạy `-Clean -DryRun -NoScan` để xem trước.

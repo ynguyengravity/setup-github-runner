@@ -29,6 +29,24 @@
 .PARAMETER NoSave
   Không lưu snapshot (lần sau sẽ không có gì để so sánh). File HTML vẫn được ghi.
 
+.PARAMETER Clean
+  Dọn các thứ xoá được trước khi quét (xem -CleanItems). Mặc định liệt kê dung lượng rồi hỏi xác nhận (y/N).
+  Report và snapshot phản ánh trạng thái sau khi dọn; report có thêm mục "Đã dọn".
+
+.PARAMETER CleanItems
+  Mục cần dọn, cách nhau dấu phẩy. Mặc định: temp, npm, chrome-model, firefox-cache, wu.
+  Mục khác phải gọi tên: devcache (cache Selenium/Puppeteer, lần chạy sau phải tải lại), hibernate (tắt Hibernate, xoá hiberfil.sys). 'all' = tất cả.
+  Mục wu và hibernate cần PowerShell chạy bằng quyền Administrator.
+
+.PARAMETER DryRun
+  Chỉ đo và liệt kê dung lượng sẽ giải phóng, không xoá gì (dùng cùng -Clean).
+
+.PARAMETER Yes
+  Không hỏi xác nhận (dùng cùng -Clean, cho chạy không tương tác).
+
+.PARAMETER NoScan
+  Chỉ dọn, bỏ qua bước quét ổ đĩa (nhanh). Report chỉ có mục "Đã dọn" (dùng cùng -Clean).
+
 .PARAMETER ShowMinMB
   Chỉ hiển thị thay đổi từ mức này trở lên (MB).
 
@@ -46,6 +64,11 @@ param(
     [string]$Out,
     [switch]$Open,
     [switch]$NoSave,
+    [switch]$Clean,
+    [string[]]$CleanItems,
+    [switch]$DryRun,
+    [switch]$Yes,
+    [switch]$NoScan,
     [double]$ShowMinMB = 50,
     [double]$KeepMinMB = 10,
     [int]$Workers = 8
@@ -252,6 +275,104 @@ namespace Mornintor
 
             if (total >= keepMinBytes || depth == 0) Dirs[Key(dir)] = total;
             return total;
+        }
+    }
+
+    // Dọn NỘI DUNG một thư mục (giữ lại chính thư mục gốc). Chạy tuần tự, không đi theo symlink/junction.
+    public class Cleaner
+    {
+        readonly string prefix = Path.DirectorySeparatorChar == '\\' ? @"\\?\" : "";
+        readonly bool dryRun;
+        readonly DateTime cutoff;   // chỉ xóa file có LastWriteTime cũ hơn mốc này (DateTime.MaxValue = xóa hết)
+
+        public long Bytes;    // dung lượng đã xóa (hoặc sẽ xóa nếu dryRun)
+        public long Files;
+        public long Failed;   // file không xóa được (đang được dùng, thiếu quyền...)
+
+        public Cleaner(bool dryRun, DateTime cutoff)
+        {
+            this.dryRun = dryRun;
+            this.cutoff = cutoff;
+        }
+
+        public void Run(string path)
+        {
+            string full = Path.GetFullPath(path);
+            string root = Path.GetPathRoot(full);
+            if (full.Length <= root.Length) throw new ArgumentException("Từ chối dọn gốc ổ đĩa: " + full);
+            if (!Directory.Exists(full)) return;
+            Clear(prefix + full, true);
+        }
+
+        // true nếu thư mục rỗng sau khi dọn
+        bool Clear(string dir, bool keepSelf)
+        {
+            // đọc trước khi xóa nội dung vì xóa file làm đổi mtime của chính thư mục
+            DateTime dirTime = Directory.GetLastWriteTime(dir);
+            List<FileSystemInfo> entries;
+            try
+            {
+                entries = new List<FileSystemInfo>(new DirectoryInfo(dir).EnumerateFileSystemInfos());
+            }
+            catch (UnauthorizedAccessException) { return false; }
+            catch (IOException) { return false; }
+
+            bool empty = true;
+            foreach (FileSystemInfo e in entries)
+            {
+                FileAttributes a = e.Attributes;
+                if ((a & FileAttributes.Directory) != 0)
+                {
+                    if ((a & FileAttributes.ReparsePoint) != 0)
+                    {
+                        // symlink/junction: chỉ gỡ chính liên kết, không đi vào bên trong
+                        if (e.LastWriteTime >= cutoff || !RemoveDir(e.FullName)) empty = false;
+                    }
+                    else if (!Clear(e.FullName, false))
+                    {
+                        empty = false;
+                    }
+                }
+                else if (!RemoveFile((FileInfo)e, a))
+                {
+                    empty = false;
+                }
+            }
+            if (!keepSelf && empty && (dirTime >= cutoff || !RemoveDir(dir))) empty = false;
+            return empty;
+        }
+
+        bool RemoveFile(FileInfo f, FileAttributes a)
+        {
+            if (f.LastWriteTime >= cutoff) return false;
+            long len = 0;
+            try { len = f.Length; }
+            catch (IOException) { }
+            if (!dryRun)
+            {
+                try
+                {
+                    if ((a & FileAttributes.ReadOnly) != 0) File.SetAttributes(f.FullName, FileAttributes.Normal);
+                    File.Delete(f.FullName);
+                }
+                catch (UnauthorizedAccessException) { Failed++; return false; }
+                catch (IOException) { Failed++; return false; }
+            }
+            Bytes += len;
+            Files++;
+            return true;
+        }
+
+        bool RemoveDir(string dir)
+        {
+            if (dryRun) return true;
+            try
+            {
+                Directory.Delete(dir, false);
+                return true;
+            }
+            catch (UnauthorizedAccessException) { return false; }
+            catch (IOException) { return false; }
         }
     }
 }
@@ -493,7 +614,7 @@ th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);vertic
 th{color:var(--muted);font-weight:500}
 '@
 
-function Build-Html($new, $old) {
+function Build-Html($new, $old, $cr) {
     $B = New-Object 'System.Collections.Generic.List[string]'
     $title = 'Báo cáo ổ đĩa - ' + $new.Date
     if ($old) { $title += ' (so với ' + $old.Date + ')' }
@@ -520,6 +641,8 @@ function Build-Html($new, $old) {
     if ($old -and ($old.FreeKb - $new.FreeKb) -gt $WarnDropGb * 1024 * 1024) {
         $B.Add('<div class="warn">Mất ' + (Get-Html (Format-Kb ($old.FreeKb - $new.FreeKb))) + ' dung lượng trống kể từ ' + (Get-Html $old.Date) + '.</div>')
     }
+
+    if ($cr) { Add-CleanHtml $B $cr }
 
     if ($new.Denied.Count -gt 0) {
         $B.Add('<details class="note"><summary><b>' + $new.Denied.Count + ' thư mục không đọc được</b> (thư mục hệ thống hoặc của người dùng khác; chạy PowerShell bằng quyền Administrator để đọc thêm). Dung lượng của chúng nằm trong phần "không thấy".</summary><ul>')
@@ -583,8 +706,188 @@ function Build-Html($new, $old) {
     }
     $B.Add('</ul>')
 
+    return (Get-HtmlDoc $title $B)
+}
+
+# ---------------------------------------------------------------- dọn dẹp (chỉ chạy khi có -Clean)
+# Default = $true: có trong -Clean mặc định. Mục khác phải gọi tên trong -CleanItems (hoặc 'all').
+$CleanCatalog = @(
+    @{ Key = 'temp';          Default = $true;  Admin = $false; Name = 'Temp của user (file cũ hơn 1 ngày)' },
+    @{ Key = 'npm';           Default = $true;  Admin = $false; Name = 'Cache npm' },
+    @{ Key = 'chrome-model';  Default = $true;  Admin = $false; Name = 'Model AI on-device của Chrome' },
+    @{ Key = 'firefox-cache'; Default = $true;  Admin = $false; Name = 'Cache Firefox' },
+    @{ Key = 'wu';            Default = $true;  Admin = $true;  Name = 'Cache Windows Update' },
+    @{ Key = 'devcache';      Default = $false; Admin = $false; Name = 'Cache Selenium/Puppeteer (.cache)' },
+    @{ Key = 'hibernate';     Default = $false; Admin = $true;  Name = 'Tắt Hibernate (xoá hiberfil.sys)' }
+)
+
+function Test-Admin {
+    try {
+        return ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    } catch {
+        return $false
+    }
+}
+
+function Get-FreeKb([string]$drive) {
+    $di = New-Object -TypeName System.IO.DriveInfo -ArgumentList $drive
+    return [long][math]::Floor($di.AvailableFreeSpace / 1024)
+}
+
+function Resolve-CleanKeys([string[]]$names) {
+    $all = @($CleanCatalog | ForEach-Object { $_.Key })
+    if (-not $names -or $names.Count -eq 0) {
+        return @($CleanCatalog | Where-Object { $_.Default } | ForEach-Object { $_.Key })
+    }
+    if ($names -contains 'all') { return $all }
+    foreach ($n in $names) {
+        if ($all -notcontains $n) { throw ('-CleanItems không có mục "' + $n + '". Các mục: ' + ($all -join ', ') + ', all') }
+    }
+    return @($names)
+}
+
+# thư mục mà mục đó dọn NỘI DUNG (chính thư mục được giữ lại)
+function Get-CleanTargets([string]$key) {
+    $local = $env:LOCALAPPDATA
+    switch ($key) {
+        'temp'          { return @($env:TEMP) }
+        'npm'           { return @("$local\npm-cache\_cacache") }
+        'chrome-model'  { return @("$local\Google\Chrome\User Data\OptGuideOnDeviceModel") }
+        'firefox-cache' { return @(Get-ChildItem -LiteralPath "$local\Mozilla\Firefox\Profiles" -Directory -ErrorAction SilentlyContinue | ForEach-Object { Join-Path $_.FullName 'cache2' }) }
+        'wu'            { return @("$env:SystemRoot\SoftwareDistribution\Download") }
+        'devcache'      { return @("$HomeDir\.cache\selenium", "$HomeDir\.cache\puppeteer") }
+        default         { return @() }
+    }
+}
+
+# $simulate: chỉ đo, không xoá gì. Luôn trả về đúng 1 object.
+function Invoke-CleanItem($item, [bool]$simulate, [bool]$isAdmin) {
+    $res = [pscustomobject]@{ Key = $item.Key; Name = $item.Name; Bytes = 0L; Files = 0L; Failed = 0L; Status = '' }
+    if ($item.Admin -and -not $isAdmin) {
+        $res.Status = 'bỏ qua - cần chạy PowerShell bằng quyền Administrator'
+        return $res
+    }
+
+    if ($item.Key -eq 'hibernate') {
+        $hf = $env:SystemDrive + '\hiberfil.sys'
+        if (-not [IO.File]::Exists($hf)) {
+            $res.Status = 'không có (Hibernate đã tắt)'
+            return $res
+        }
+        $res.Bytes = (New-Object System.IO.FileInfo($hf)).Length
+        $res.Files = 1L
+        if (-not $simulate) {
+            & powercfg.exe /h off | Out-Null
+            if ($LASTEXITCODE -ne 0) {
+                $res.Bytes = 0L
+                $res.Files = 0L
+                $res.Status = 'lỗi - powercfg /h off thất bại'
+            }
+        }
+        return $res
+    }
+
+    $cutoff = [DateTime]::MaxValue
+    if ($item.Key -eq 'temp') { $cutoff = (Get-Date).AddDays(-1) }
+    $cleaner = $CleanerType::new($simulate, $cutoff)
+
+    # Windows Update giữ file trong Download: dừng dịch vụ trong lúc xoá rồi bật lại đúng cái đã chạy
+    $stopped = @()
+    if ($item.Key -eq 'wu' -and -not $simulate) {
+        $stopped = @(Get-Service -Name wuauserv, bits -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Running' })
+        if ($stopped.Count -gt 0) { $stopped | Stop-Service -Force -ErrorAction SilentlyContinue }
+    }
+    try {
+        foreach ($t in @(Get-CleanTargets $item.Key)) {
+            if (-not $t) { continue }
+            # TEMP trỏ nhầm sang thư mục không phải temp thì không đụng vào
+            if ($item.Key -eq 'temp' -and [IO.Path]::GetFileName($t.TrimEnd([char[]]'\/')) -notmatch 'te?mp') {
+                $res.Status = 'bỏ qua - thư mục TEMP bất thường: ' + $t
+                continue
+            }
+            try { $cleaner.Run($t) } catch { $res.Status = 'lỗi - ' + $_.Exception.Message }
+        }
+    } finally {
+        if ($stopped.Count -gt 0) { $stopped | Start-Service -ErrorAction SilentlyContinue }
+    }
+    $res.Bytes = $cleaner.Bytes
+    $res.Files = $cleaner.Files
+    $res.Failed = $cleaner.Failed
+    if (-not $res.Status -and $cleaner.Files -eq 0) { $res.Status = 'không có gì để dọn' }
+    if (-not $res.Status -and $cleaner.Failed -gt 0) { $res.Status = '' + $cleaner.Failed + ' file đang được dùng, bỏ qua' }
+    return $res
+}
+
+# Đo -> (chạy thử thì dừng) -> hỏi xác nhận -> xoá. Trả về $null nếu người dùng huỷ.
+function Invoke-Clean([string[]]$keys, [bool]$simulate, [bool]$assumeYes) {
+    $drive = $env:SystemDrive + '\'
+    $isAdmin = Test-Admin
+    $freeBefore = Get-FreeKb $drive
+    $items = @($CleanCatalog | Where-Object { $keys -contains $_.Key })
+
+    if ($simulate -or -not $assumeYes) {
+        Write-Host 'Đang đo dung lượng có thể dọn...'
+        $plan = @($items | ForEach-Object { Invoke-CleanItem $_ $true $isAdmin })
+        Write-Host ''
+        foreach ($r in $plan) {
+            Write-Host ('  {0,-44} {1,10}  {2}' -f $r.Name, (Format-Kb ([long][math]::Floor($r.Bytes / 1024))), $r.Status)
+        }
+        $sum = ($plan | Measure-Object -Property Bytes -Sum).Sum
+        Write-Host ('  Tổng có thể giải phóng: ' + (Format-Kb ([long][math]::Floor($sum / 1024))))
+        Write-Host ''
+        if ($simulate) {
+            return [pscustomobject]@{ Results = $plan; DryRun = $true; Drive = $drive; FreeBeforeKb = $freeBefore; FreeAfterKb = $freeBefore }
+        }
+        try {
+            $ans = Read-Host 'Xoá các mục trên? Hãy đóng Chrome/Edge/Firefox và dừng job Selenium/Puppeteer trước (y/N)'
+        } catch {
+            throw 'Không hỏi xác nhận được (chạy không tương tác). Thêm -Yes để bỏ qua bước hỏi.'
+        }
+        if ($ans -notmatch '^\s*(y|yes)\s*$') {
+            Write-Host 'Đã huỷ dọn dẹp.'
+            return $null
+        }
+    }
+
+    Write-Host 'Đang dọn...'
+    $results = @($items | ForEach-Object { Invoke-CleanItem $_ $false $isAdmin })
+    $freeAfter = Get-FreeKb $drive
+    foreach ($r in $results) {
+        Write-Host ('  {0,-44} {1,10}  {2}' -f $r.Name, (Format-Kb ([long][math]::Floor($r.Bytes / 1024))), $r.Status)
+    }
+    $sum = ($results | Measure-Object -Property Bytes -Sum).Sum
+    Write-Host ('Đã giải phóng {0}. Ổ {1} trống {2} -> {3}' -f (Format-Kb ([long][math]::Floor($sum / 1024))), $drive, (Format-Kb $freeBefore), (Format-Kb $freeAfter))
+    return [pscustomobject]@{ Results = $results; DryRun = $false; Drive = $drive; FreeBeforeKb = $freeBefore; FreeAfterKb = $freeAfter }
+}
+
+function Add-CleanHtml($buf, $cr) {
+    $sum = ($cr.Results | Measure-Object -Property Bytes -Sum).Sum
+    $freed = Get-Html (Format-Kb ([long][math]::Floor($sum / 1024)))
+    if ($cr.DryRun) {
+        $buf.Add('<h2>Dọn dẹp - chạy thử (chưa xoá gì)</h2>')
+        $buf.Add('<p>Có thể giải phóng <b>' + $freed + '</b>.</p>')
+    } else {
+        $buf.Add('<h2>Đã dọn</h2>')
+        $buf.Add('<p>Giải phóng <b>' + $freed + '</b>. Ổ ' + (Get-Html $cr.Drive) + ' trống ' + (Get-Html (Format-Kb $cr.FreeBeforeKb)) + ' &rarr; ' + (Get-Html (Format-Kb $cr.FreeAfterKb)) + '.</p>')
+    }
+    $buf.Add('<table><thead><tr><th>Mục</th><th>Dung lượng</th><th>File</th><th>Ghi chú</th></tr></thead><tbody>')
+    foreach ($r in $cr.Results) {
+        $buf.Add('<tr><td>' + (Get-Html $r.Name) + '</td><td>' + (Get-Html (Format-Kb ([long][math]::Floor($r.Bytes / 1024)))) + '</td><td>' + ('{0:N0}' -f $r.Files) + '</td><td class="hint">' + (Get-Html $r.Status) + '</td></tr>')
+    }
+    $buf.Add('</tbody></table>')
+}
+
+function Get-HtmlDoc([string]$title, $buf) {
     return ('<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>' +
-        (Get-Html $title) + '</title><style>' + $HtmlCss + '</style></head><body><main>' + ($B -join "`n") + '</main></body></html>')
+        (Get-Html $title) + '</title><style>' + $HtmlCss + '</style></head><body><main>' + ($buf -join "`n") + '</main></body></html>')
+}
+
+function Build-CleanOnlyHtml($cr, $runDate) {
+    $B = New-Object 'System.Collections.Generic.List[string]'
+    $title = 'Dọn dẹp ổ đĩa - ' + $runDate.ToString('yyyy-MM-dd HH:mm', $inv)
+    $B.Add('<h1>' + (Get-Html $title) + '</h1>')
+    Add-CleanHtml $B $cr
+    return (Get-HtmlDoc $title $B)
 }
 
 # ---------------------------------------------------------------- main
@@ -596,106 +899,132 @@ if (-not $StateDir) {
 $dataDir = Join-Path $StateDir 'data'
 $reportDir = Join-Path $StateDir 'reports'
 
-# vùng quét
-$extraFiles = @()
-if ($Path) {
-    $roots = @($Path | ForEach-Object { Resolve-Root $_ })
-} else {
-    $sysDrive = $env:SystemDrive
-    if (-not $sysDrive) { $sysDrive = 'C:' }
-    $candidates = @("$sysDrive\Users", $env:ProgramData, $env:ProgramFiles, ${env:ProgramFiles(x86)},
-                    (Join-Path $env:SystemRoot 'Temp'), (Join-Path $env:SystemRoot 'SoftwareDistribution'))
-    $roots = @($candidates | Where-Object { $_ -and [IO.Directory]::Exists($_) } | ForEach-Object { Resolve-Root $_ } | Select-Object -Unique)
-    # file lớn nằm ở gốc ổ đĩa mà bộ quét thư mục không thấy
-    $extraFiles = @('pagefile.sys', 'hiberfil.sys', 'swapfile.sys' | ForEach-Object { "$sysDrive\$_" } | Where-Object { [IO.File]::Exists($_) })
-}
-foreach ($r in $roots) {
-    if (-not [IO.Directory]::Exists($r)) { throw "Không thấy thư mục: $r" }
-}
-if ($roots.Count -eq 0) { throw 'Không có vùng quét nào. Dùng -Path để chỉ định thư mục hoặc ổ đĩa.' }
-
-if (-not ('Mornintor.Scan' -as [type])) {
-    try {
-        Add-Type -TypeDefinition $ScannerSource -Language CSharp
-    } catch {
-        throw ('Không biên dịch được bộ quét C# (Add-Type bị chặn bởi chính sách bảo mật?): ' + $_.Exception.Message)
-    }
+if (-not $Clean -and ($DryRun -or $Yes -or $NoScan -or $CleanItems)) {
+    throw '-DryRun, -Yes, -NoScan và -CleanItems chỉ dùng cùng -Clean.'
 }
 
-Write-Host ('Mornintor: quét ' + ($roots -join ', '))
-$started = Get-Date
-$rootArr = [string[]]$roots
-$keepBytes = [long]($KeepMinKb * 1024)
-$scan = [Mornintor.Scan]::new($rootArr, $keepBytes, $Workers)
-$scan.Start()
+# namespace mới mỗi lần chạy: chạy lại trong cùng cửa sổ PowerShell không bị kẹt kiểu C# cũ của lần trước
+$ns = 'Mornintor' + [Guid]::NewGuid().ToString('N')
 try {
-    while (-not $scan.Done) {
-        Write-Progress -Activity 'Mornintor - đang quét' -Status ('{0:N0} thư mục' -f $scan.DirCount) -CurrentOperation $scan.Current
-        Start-Sleep -Milliseconds 300
-    }
-} finally {
-    $scan.Cancel = $true
-    Write-Progress -Activity 'Mornintor - đang quét' -Completed
+    Add-Type -TypeDefinition $ScannerSource.Replace('namespace Mornintor', 'namespace ' + $ns) -Language CSharp
+} catch {
+    throw ('Không biên dịch được bộ quét C# (Add-Type bị chặn bởi chính sách bảo mật?): ' + $_.Exception.Message)
 }
-if ($scan.Error) { throw ('Quét lỗi: ' + $scan.Error) }
+$ScanType = ($ns + '.Scan') -as [type]
+$CleanerType = ($ns + '.Cleaner') -as [type]
 
-$dirs = @{}
-foreach ($kv in $scan.Dirs.GetEnumerator()) { $dirs[$kv.Key] = [long][math]::Floor($kv.Value / 1024) }
-$allRoots = @($roots)
-foreach ($f in $extraFiles) {
-    try {
-        $dirs[$f] = [long][math]::Floor((New-Object System.IO.FileInfo($f)).Length / 1024)
-        $allRoots += $f
-    } catch { }
+# dọn dẹp chạy TRƯỚC khi quét: report và snapshot phản ánh trạng thái sau khi dọn
+$cleanResult = $null
+if ($Clean) {
+    $cleanResult = Invoke-Clean (Resolve-CleanKeys $CleanItems) $DryRun.IsPresent $Yes.IsPresent
 }
 
-$drive = [IO.Path]::GetPathRoot($roots[0])
-$di = New-Object -TypeName System.IO.DriveInfo -ArgumentList $drive
-$totalKb = [long][math]::Floor($di.TotalSize / 1024)
-$freeKb = [long][math]::Floor($di.AvailableFreeSpace / 1024)
-
-$new = [pscustomobject]@{
-    Date    = $started.ToString('yyyy-MM-dd', $inv)
-    Time    = $started.ToString('s', $inv)
-    Seconds = [int][math]::Round(((Get-Date) - $started).TotalSeconds)
-    Drive   = $drive
-    TotalKb = $totalKb
-    FreeKb  = $freeKb
-    UsedKb  = $totalKb - $freeKb
-    Roots   = [string[]]$allRoots
-    Dirs    = $dirs
-    Denied  = [string[]]@($scan.Denied | Sort-Object -Unique)
-    ScanDirs  = $scan.DirCount
-    ScanFiles = $scan.FileCount
-}
-
-# snapshot để so sánh (đọc trước khi ghi đè snapshot của hôm nay)
-$dates = @(Get-SnapshotDates $dataDir)
-$oldDate = $null
-if ($Vs) {
-    if ($dates -notcontains $Vs) { throw "Không có snapshot ngày $Vs trong $dataDir (có: $($dates -join ', '))" }
-    $oldDate = $Vs
-} else {
-    $before = @($dates | Where-Object { [string]::CompareOrdinal($_, $new.Date) -lt 0 })
-    if ($before.Count -gt 0) { $oldDate = $before[$before.Count - 1] }
-}
+$runDate = Get-Date
+$new = $null
 $old = $null
-if ($oldDate) { $old = Read-Snapshot (Join-Path $dataDir ($oldDate + '.tsv')) $oldDate }
+if (-not $NoScan) {
+    # vùng quét
+    $extraFiles = @()
+    if ($Path) {
+        $roots = @($Path | ForEach-Object { Resolve-Root $_ })
+    } else {
+        $sysDrive = $env:SystemDrive
+        if (-not $sysDrive) { $sysDrive = 'C:' }
+        $candidates = @("$sysDrive\Users", $env:ProgramData, $env:ProgramFiles, ${env:ProgramFiles(x86)},
+                        (Join-Path $env:SystemRoot 'Temp'), (Join-Path $env:SystemRoot 'SoftwareDistribution'))
+        $roots = @($candidates | Where-Object { $_ -and [IO.Directory]::Exists($_) } | ForEach-Object { Resolve-Root $_ } | Select-Object -Unique)
+        # file lớn nằm ở gốc ổ đĩa mà bộ quét thư mục không thấy
+        $extraFiles = @('pagefile.sys', 'hiberfil.sys', 'swapfile.sys' | ForEach-Object { "$sysDrive\$_" } | Where-Object { [IO.File]::Exists($_) })
+    }
+    foreach ($r in $roots) {
+        if (-not [IO.Directory]::Exists($r)) { throw "Không thấy thư mục: $r" }
+    }
+    if ($roots.Count -eq 0) { throw 'Không có vùng quét nào. Dùng -Path để chỉ định thư mục hoặc ổ đĩa.' }
 
-$html = Build-Html $new $old
+    Write-Host ('Mornintor: quét ' + ($roots -join ', '))
+    $started = Get-Date
+    $rootArr = [string[]]$roots
+    $keepBytes = [long]($KeepMinKb * 1024)
+    $scan = $ScanType::new($rootArr, $keepBytes, $Workers)
+    $scan.Start()
+    try {
+        while (-not $scan.Done) {
+            Write-Progress -Activity 'Mornintor - đang quét' -Status ('{0:N0} thư mục' -f $scan.DirCount) -CurrentOperation $scan.Current
+            Start-Sleep -Milliseconds 300
+        }
+    } finally {
+        $scan.Cancel = $true
+        Write-Progress -Activity 'Mornintor - đang quét' -Completed
+    }
+    if ($scan.Error) { throw ('Quét lỗi: ' + $scan.Error) }
+
+    $dirs = @{}
+    foreach ($kv in $scan.Dirs.GetEnumerator()) { $dirs[$kv.Key] = [long][math]::Floor($kv.Value / 1024) }
+    $allRoots = @($roots)
+    foreach ($f in $extraFiles) {
+        try {
+            $dirs[$f] = [long][math]::Floor((New-Object System.IO.FileInfo($f)).Length / 1024)
+            $allRoots += $f
+        } catch { }
+    }
+
+    $drive = [IO.Path]::GetPathRoot($roots[0])
+    $di = New-Object -TypeName System.IO.DriveInfo -ArgumentList $drive
+    $totalKb = [long][math]::Floor($di.TotalSize / 1024)
+    $freeKb = [long][math]::Floor($di.AvailableFreeSpace / 1024)
+
+    $new = [pscustomobject]@{
+        Date      = $started.ToString('yyyy-MM-dd', $inv)
+        Time      = $started.ToString('s', $inv)
+        Seconds   = [int][math]::Round(((Get-Date) - $started).TotalSeconds)
+        Drive     = $drive
+        TotalKb   = $totalKb
+        FreeKb    = $freeKb
+        UsedKb    = $totalKb - $freeKb
+        Roots     = [string[]]$allRoots
+        Dirs      = $dirs
+        Denied    = [string[]]@($scan.Denied | Sort-Object -Unique)
+        ScanDirs  = $scan.DirCount
+        ScanFiles = $scan.FileCount
+    }
+
+    # snapshot để so sánh (đọc trước khi ghi đè snapshot của hôm nay)
+    $dates = @(Get-SnapshotDates $dataDir)
+    $oldDate = $null
+    if ($Vs) {
+        if ($dates -notcontains $Vs) { throw "Không có snapshot ngày $Vs trong $dataDir (có: $($dates -join ', '))" }
+        $oldDate = $Vs
+    } else {
+        $before = @($dates | Where-Object { [string]::CompareOrdinal($_, $new.Date) -lt 0 })
+        if ($before.Count -gt 0) { $oldDate = $before[$before.Count - 1] }
+    }
+    if ($oldDate) { $old = Read-Snapshot (Join-Path $dataDir ($oldDate + '.tsv')) $oldDate }
+}
+
+if ($NoScan) {
+    if (-not $cleanResult) {
+        Write-Host 'Không dọn gì nên không có report.'
+        return
+    }
+    $html = Build-CleanOnlyHtml $cleanResult $runDate
+    $reportName = 'clean-' + $runDate.ToString('yyyy-MM-dd', $inv) + '.html'
+} else {
+    $html = Build-Html $new $old $cleanResult
+    $reportName = $new.Date + '.html'
+}
 
 # file HTML: mặc định <StateDir>\reports\<ngày>.html (kèm latest.html), -Out để chọn chỗ khác
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 if ($Out) {
     $outFile = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Out)
 } else {
-    $outFile = Join-Path $reportDir ($new.Date + '.html')
+    $outFile = Join-Path $reportDir $reportName
 }
 New-Item -ItemType Directory -Force -Path ([IO.Path]::GetDirectoryName($outFile)) | Out-Null
 [IO.File]::WriteAllText($outFile, $html, $utf8)
-if (-not $Out) { [IO.File]::WriteAllText((Join-Path $reportDir 'latest.html'), $html, $utf8) }
+if (-not $Out -and -not $NoScan) { [IO.File]::WriteAllText((Join-Path $reportDir 'latest.html'), $html, $utf8) }
 
-if (-not $NoSave) {
+if ($new -and -not $NoSave) {
     New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
     Save-Snapshot $new (Join-Path $dataDir ($new.Date + '.tsv'))
     $cutoff = (Get-Date).AddDays(-$RetentionDays).ToString('yyyy-MM-dd', $inv)
@@ -704,12 +1033,14 @@ if (-not $NoSave) {
     }
 }
 
-Write-Host ('Trống {0} / {1} ({2})' -f (Format-Kb $new.FreeKb), (Format-Kb $new.TotalKb), $new.Drive)
-if ($old) {
-    Write-Host ('So với {0}: trống {1}, đã dùng {2}' -f $old.Date, (Format-DeltaKb ($new.FreeKb - $old.FreeKb)), (Format-DeltaKb ($new.UsedKb - $old.UsedKb)))
+if ($new) {
+    Write-Host ('Trống {0} / {1} ({2})' -f (Format-Kb $new.FreeKb), (Format-Kb $new.TotalKb), $new.Drive)
+    if ($old) {
+        Write-Host ('So với {0}: trống {1}, đã dùng {2}' -f $old.Date, (Format-DeltaKb ($new.FreeKb - $old.FreeKb)), (Format-DeltaKb ($new.UsedKb - $old.UsedKb)))
+    }
 }
 Write-Host ('Report HTML: ' + $outFile)
-if (-not $NoSave) { Write-Host ('Snapshot: ' + $dataDir) }
+if ($new -and -not $NoSave) { Write-Host ('Snapshot: ' + $dataDir) }
 if ($Open) {
     # ưu tiên Chrome, không thấy thì mở bằng trình duyệt mặc định
     $candidates = @()
