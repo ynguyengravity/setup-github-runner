@@ -98,7 +98,7 @@ param(
     [double]$KeepMinMB = 1,
     [double]$FileMinMB = 20,
     [int]$Workers = 8,
-    [int]$OlderThanDays = 30
+    [ValidateRange(1, 36500)][int]$OlderThanDays = 30
 )
 
 $ErrorActionPreference = 'Stop'
@@ -1934,9 +1934,11 @@ $CleanCatalog = @(
     @{ Key = 'chrome-model';  Default = $true;  Admin = $false; Name = 'Model AI on-device của Chrome' },
     @{ Key = 'firefox-cache'; Default = $true;  Admin = $false; Name = 'Cache Firefox' },
     @{ Key = 'wu';            Default = $true;  Admin = $true;  Name = 'Cache Windows Update' },
-    @{ Key = 'devcache';      Default = $false; Admin = $false; Name = 'Cache Selenium/Puppeteer (.cache)' },
-    @{ Key = 'browser-cache'; Default = $false; Admin = $false; Name = 'Cache Edge/Chrome (Cache, Code Cache, GPUCache)' },
-    @{ Key = 'windows-logs';  Default = $false; Admin = $true;  Name = 'Log và báo cáo lỗi Windows cũ (Logs, Panther, WER)' },
+    @{ Key = 'devcache';      Default = $false; Admin = $false; Name = 'Cache công cụ test/build (Selenium, Puppeteer, Cypress, node-gyp)' },
+    @{ Key = 'build-cache';   Default = $false; Admin = $false; Name = 'Cache build (Maven, NuGet, Gradle) - tải lại khi build' },
+    @{ Key = 'recycle-bin';   Default = $false; Admin = $true;  Name = 'Thùng rác (mọi ổ cố định)' },
+    @{ Key = 'browser-cache'; Default = $false; Admin = $false; Name = 'Cache Edge/Chrome/WebView (Cache, Code Cache, GPUCache)' },
+    @{ Key = 'windows-logs';  Default = $false; Admin = $true;  Name = 'Log cũ của Windows và dịch vụ (Windows, MongoDB, SQL Server)' },
     @{ Key = 'google-updater'; Default = $false; Admin = $true; Name = 'Cache cập nhật Google (crx_cache)' },
     @{ Key = 'hibernate';     Default = $false; Admin = $true;  Name = 'Tắt Hibernate (xoá hiberfil.sys)' },
     # dữ liệu người dùng (không phải cache): chỉ chạy khi gọi tên, không nằm trong 'all', chỉ xoá thứ cũ hơn -OlderThanDays
@@ -1979,20 +1981,50 @@ function Get-CleanTargets([string]$key) {
         'chrome-model'  { return @("$local\Google\Chrome\User Data\OptGuideOnDeviceModel") }
         'firefox-cache' { return @(Get-ChildItem -LiteralPath "$local\Mozilla\Firefox\Profiles" -Directory -ErrorAction SilentlyContinue | ForEach-Object { Join-Path $_.FullName 'cache2' }) }
         'wu'            { return @("$env:SystemRoot\SoftwareDistribution\Download") }
-        'devcache'      { return @("$HomeDir\.cache\selenium", "$HomeDir\.cache\puppeteer") }
+        'devcache'      { return @("$HomeDir\.cache\selenium", "$HomeDir\.cache\puppeteer", "$local\Cypress\Cache", "$local\node-gyp\Cache") }
+        'build-cache'   { return @("$HomeDir\.m2\repository", "$HomeDir\.nuget\packages", "$HomeDir\.gradle\caches", "$local\NuGet\v3-cache") }
+        'recycle-bin' {
+            $found = @()
+            foreach ($drv in [IO.DriveInfo]::GetDrives()) {
+                if ($drv.DriveType -eq [IO.DriveType]::Fixed -and $drv.IsReady) { $found += $drv.Name + '$Recycle.Bin' }
+            }
+            return $found
+        }
         'browser-cache' {
             $found = @()
             foreach ($ud in @("$local\Microsoft\Edge\User Data", "$local\Google\Chrome\User Data")) {
                 if (-not [IO.Directory]::Exists($ud)) { continue }
                 $found += "$ud\GrShaderCache", "$ud\ShaderCache"
                 foreach ($prof in @(Get-ChildItem -LiteralPath $ud -Directory -ErrorAction SilentlyContinue)) {
-                    foreach ($n in @('Cache', 'Code Cache', 'GPUCache', 'DawnCache', 'Service Worker\CacheStorage')) { $found += Join-Path $prof.FullName $n }
+                    # chỉ thư mục profile thật (có file Preferences); bỏ Service Worker\CacheStorage vì đó là dữ liệu offline của site
+                    if (-not [IO.File]::Exists((Join-Path $prof.FullName 'Preferences'))) { continue }
+                    foreach ($n in @('Cache', 'Code Cache', 'GPUCache', 'DawnCache')) { $found += Join-Path $prof.FullName $n }
+                }
+            }
+            # WebView2 của app khác (thành phần Windows, SortSite): cùng cấu trúc thư mục cache như Edge
+            foreach ($wv in @(Get-ChildItem -Path "$local\Packages\*\LocalState\EBWebView\Default", "$local\PowerMapper Software\SortSite\EdgeApp*\EBWebView\Default" -Directory -ErrorAction SilentlyContinue)) {
+                foreach ($n in @('Cache', 'Code Cache', 'GPUCache')) { $found += Join-Path $wv.FullName $n }
+            }
+            return $found
+        }
+        'windows-logs' {
+            $found = @("$env:SystemRoot\Panther", "$env:ProgramData\Microsoft\Windows\WER", "$env:ProgramData\USOShared\Logs", "$env:ProgramData\Microsoft\EdgeUpdate\Log")
+            # Windows\Logs trừ MeasuredBoot (log đo lường khởi động của lần boot hiện tại)
+            foreach ($ld in @(Get-ChildItem -LiteralPath "$env:SystemRoot\Logs" -Directory -ErrorAction SilentlyContinue)) {
+                if ($ld.Name -ne 'MeasuredBoot') { $found += $ld.FullName }
+            }
+            foreach ($pf in @(@(${env:ProgramFiles(x86)}, $env:ProgramW6432, $env:ProgramFiles) | Where-Object { $_ } | Select-Object -Unique)) {
+                foreach ($g in @("$pf\MongoDB\Server\*\log", "$pf\Microsoft SQL Server\*\Setup Bootstrap\Log")) {
+                    foreach ($m in @(Get-Item -Path $g -ErrorAction SilentlyContinue)) { $found += $m.FullName }
                 }
             }
             return $found
         }
-        'windows-logs'  { return @("$env:SystemRoot\Logs", "$env:SystemRoot\Panther", "$env:ProgramData\Microsoft\Windows\WER") }
-        'google-updater' { return @("${env:ProgramFiles(x86)}\Google\GoogleUpdater\crx_cache", "$env:ProgramFiles\Google\GoogleUpdater\crx_cache") }
+        'google-updater' {
+            $found = @()
+            foreach ($pf in @(@(${env:ProgramFiles(x86)}, $env:ProgramW6432, $env:ProgramFiles) | Where-Object { $_ } | Select-Object -Unique)) { $found += "$pf\Google\GoogleUpdater\crx_cache" }
+            return $found
+        }
         'zap-sessions'  { return @("$HomeDir\ZAP\sessions", "$HomeDir\OWASP ZAP\sessions") }
         'screamingfrog' { return @("$HomeDir\.ScreamingFrogSEOSpider\ProjectInstanceData") }
         default         { return @() }
@@ -2001,22 +2033,68 @@ function Get-CleanTargets([string]$key) {
 
 # Xoá thư mục nếu đã rỗng. Dùng .NET thay cho Remove-Item vì Remove-Item hỏi xác nhận khi thư mục còn file (có thể treo script).
 function Remove-EmptyDir([string]$dirPath) {
-    try { [IO.Directory]::Delete($dirPath, $false) } catch { }
+    $p = $dirPath
+    if ($p -match '^[A-Za-z]:\\') { $p = '\\?\' + $p }
+    try { [IO.Directory]::Delete($p, $false) } catch { }
 }
 
-# Tìm node_modules của project không động tới từ trước $cutoff: project phải có package.json, và cả package.json, node_modules lẫn
-# .package-lock.json đều cũ. Chỉ tìm trong thư mục của user và các ổ cố định khác; không đi vào node_modules, thư mục bắt đầu bằng '.',
-# AppData, symlink/junction. Thư mục runner CI ở gốc ổ C: không bị đụng tới.
+# Mốc hoạt động của project: file mới nhất trong cây thư mục project (không đi vào node_modules, .git, symlink/junction)
+# cộng các tệp theo dõi của git. Quá 50.000 file thì coi như đang hoạt động (an toàn: không xoá).
+function Get-ProjectNewest([string]$proj) {
+    $newest = [DateTime]::MinValue
+    $count = 0
+    $stack = New-Object 'System.Collections.Generic.Stack[string]'
+    $stack.Push($proj)
+    while ($stack.Count -gt 0) {
+        $cur = $stack.Pop()
+        $di = New-Object System.IO.DirectoryInfo($cur)
+        foreach ($f in $di.GetFiles()) {
+            $count++
+            if ($f.LastWriteTime -gt $newest) { $newest = $f.LastWriteTime }
+        }
+        if ($count -gt 50000) { return [DateTime]::MaxValue }
+        foreach ($d in $di.GetDirectories()) {
+            if ($d.Name -eq 'node_modules' -or $d.Name -eq '.git') { continue }
+            if ($d.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+            $stack.Push($d.FullName)
+        }
+    }
+    foreach ($g in @('index', 'HEAD', 'FETCH_HEAD', 'ORIG_HEAD')) {
+        $gf = Join-Path $proj ('.git\' + $g)
+        if ([IO.File]::Exists($gf)) {
+            $t = [IO.File]::GetLastWriteTime($gf)
+            if ($t -gt $newest) { $newest = $t }
+        }
+    }
+    return $newest
+}
+
+# Tìm node_modules của project KHÔNG hoạt động từ trước $cutoff. Chỉ chọn khi tất cả cùng đúng:
+#  - project có package.json VÀ lockfile (npm ci mới cài lại được);
+#  - không file nào trong project (code, config, build, git) được sửa từ mốc đó, kể cả thư mục node_modules;
+#  - không có tiến trình nào đang chạy với đường dẫn project trong dòng lệnh;
+#  - node_modules là thư mục thật (không phải junction/symlink) và không nằm trong app Electron (resources\app).
+# Chỉ tìm trong thư mục của user và các ổ cố định khác; không đi vào node_modules, thư mục bắt đầu bằng '.', AppData,
+# runner CI, symlink/junction. Thư mục runner CI ở gốc ổ C: không bị đụng tới. Lỗi ở bất kỳ ứng viên nào thì bỏ qua ứng viên đó.
 function Find-OldNodeModules([datetime]$cutoff) {
     $roots = @($HomeDir)
     $sys = $env:SystemDrive + '\'
     foreach ($drv in [IO.DriveInfo]::GetDrives()) {
         if ($drv.DriveType -eq [IO.DriveType]::Fixed -and $drv.IsReady -and ($drv.Name -ne $sys)) { $roots += $drv.Name }
     }
-    $skip = @('AppData', '$Recycle.Bin', 'System Volume Information', 'Windows', 'Program Files', 'Program Files (x86)', 'ProgramData')
+    $skip = @('AppData', '$Recycle.Bin', 'System Volume Information', 'Windows', 'Program Files', 'Program Files (x86)', 'ProgramData',
+              'scoop', 'inetpub', 'actions-runner', '_work', '_actions', '_tool', 'hostedtoolcache', 'WindowsApps', 'MSOCache',
+              'Recovery', 'PerfLogs', 'Config.Msi', 'conda', 'miniconda3', 'anaconda3')
+    $busy = @()
+    try {
+        $busy = @(Get-CimInstance -ClassName Win32_Process -ErrorAction Stop | ForEach-Object { $_.CommandLine } | Where-Object { $_ })
+    } catch { }
     $found = New-Object 'System.Collections.Generic.List[string]'
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' -ArgumentList ([StringComparer]::OrdinalIgnoreCase)
     $stack = New-Object 'System.Collections.Generic.Stack[string]'
-    foreach ($r in $roots) { if ($r -and [IO.Directory]::Exists($r)) { $stack.Push($r) } }
+    foreach ($r in $roots) {
+        if ($r -and [IO.Directory]::Exists($r) -and $seen.Add($r)) { $stack.Push($r) }
+    }
     $visited = 0
     while ($stack.Count -gt 0 -and $visited -lt 400000) {
         $cur = $stack.Pop()
@@ -2026,24 +2104,32 @@ function Find-OldNodeModules([datetime]$cutoff) {
         foreach ($sub in $subs) {
             $name = [IO.Path]::GetFileName($sub)
             if ($name -eq 'node_modules') {
-                $pj = Join-Path $cur 'package.json'
-                if (-not [IO.File]::Exists($pj)) { continue }
-                $newest = [IO.File]::GetLastWriteTime($pj)
-                $t = [IO.Directory]::GetLastWriteTime($sub)
-                if ($t -gt $newest) { $newest = $t }
-                $lock = Join-Path $sub '.package-lock.json'
-                if ([IO.File]::Exists($lock)) {
-                    $t = [IO.File]::GetLastWriteTime($lock)
+                try {
+                    if (([IO.File]::GetAttributes($sub) -band [IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
+                    if ($sub.IndexOf('\resources\app', [StringComparison]::OrdinalIgnoreCase) -ge 0) { continue }
+                    if (-not [IO.File]::Exists((Join-Path $cur 'package.json'))) { continue }
+                    $hasLock = $false
+                    foreach ($lf in @('package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock', 'pnpm-lock.yaml')) {
+                        if ([IO.File]::Exists((Join-Path $cur $lf))) { $hasLock = $true }
+                    }
+                    if (-not $hasLock) { continue }
+                    $running = $false
+                    foreach ($pl in $busy) {
+                        if ($pl.IndexOf($cur, [StringComparison]::OrdinalIgnoreCase) -ge 0) { $running = $true; break }
+                    }
+                    if ($running) { continue }
+                    $newest = Get-ProjectNewest $cur
+                    $t = [IO.Directory]::GetLastWriteTime($sub)
                     if ($t -gt $newest) { $newest = $t }
-                }
-                if ($newest -lt $cutoff) { $found.Add($sub) }
+                    if ($newest -lt $cutoff) { $found.Add($sub) }
+                } catch { }
                 continue
             }
             if ($name.StartsWith('.') -or ($skip -contains $name)) { continue }
             try {
                 if (([IO.File]::GetAttributes($sub) -band [IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
             } catch { continue }
-            $stack.Push($sub)
+            if ($seen.Add($sub)) { $stack.Push($sub) }
         }
     }
     return @($found)
@@ -2113,8 +2199,13 @@ function Invoke-CleanItem($item, [bool]$simulate, [bool]$isAdmin) {
         } else {
             $targets = @(Get-CleanTargets $item.Key)
         }
+        if ($item.Key -eq 'node-modules-old' -and $simulate -and $targets.Count -gt 0) {
+            Write-Host ('  Các node_modules sẽ xoá (' + $targets.Count + '), đường dẫn và dung lượng:')
+        }
         foreach ($t in $targets) {
             if (-not $t) { continue }
+            # đường dẫn phải có ổ đĩa: biến môi trường rỗng sẽ cho đường dẫn tương đối như \Google\GoogleUpdater\crx_cache
+            if ($t -notmatch '^[A-Za-z]:\\') { continue }
             # TEMP trỏ nhầm sang thư mục không phải temp thì không đụng vào
             if ($item.Key -eq 'temp' -and [IO.Path]::GetFileName($t.TrimEnd([char[]]'\/')) -notmatch 'te?mp') {
                 $res.Status = 'bỏ qua - thư mục TEMP bất thường: ' + $t
@@ -2124,7 +2215,11 @@ function Invoke-CleanItem($item, [bool]$simulate, [bool]$isAdmin) {
                 if ($item.Key -eq 'screamingfrog') {
                     Clear-OldUnits $cleaner $t $cutoff $simulate
                 } elseif ($item.Key -eq 'node-modules-old') {
+                    # chốt chặn lần hai: không bao giờ đi vào symlink/junction
+                    if (([IO.File]::GetAttributes($t) -band [IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
+                    $before = $cleaner.Bytes
                     $cleaner.Run($t)
+                    if ($simulate) { Write-Host ('    {0,10}  {1}' -f (Format-Kb ([long][math]::Floor([double]($cleaner.Bytes - $before) / 1024))), $t) }
                     if (-not $simulate) { Remove-EmptyDir $t }
                 } else {
                     $cleaner.Run($t)
@@ -2137,7 +2232,10 @@ function Invoke-CleanItem($item, [bool]$simulate, [bool]$isAdmin) {
     $res.Bytes = $cleaner.Bytes
     $res.Files = $cleaner.Files
     $res.Failed = $cleaner.Failed
-    if (-not $res.Status -and $item.Key -eq 'node-modules-old' -and $targets.Count -gt 0) { $res.Status = '' + $targets.Count + ' thư mục node_modules cũ hơn ' + $nmDays + ' ngày' }
+    if (-not $res.Status -and $item.Key -eq 'node-modules-old' -and $targets.Count -gt 0) {
+        $res.Status = '' + $targets.Count + ' thư mục node_modules (project không động tới trên ' + $nmDays + ' ngày)'
+        if ($cleaner.Failed -gt 0) { $res.Status += '; ' + $cleaner.Failed + ' file đang được dùng, bỏ qua' }
+    }
     if (-not $res.Status -and $cleaner.Files -eq 0) { $res.Status = 'không có gì để dọn' }
     if (-not $res.Status -and $cleaner.Failed -gt 0) { $res.Status = '' + $cleaner.Failed + ' file đang được dùng, bỏ qua' }
     return $res

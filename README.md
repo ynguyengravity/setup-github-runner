@@ -10,11 +10,11 @@ Chỉ cần Windows PowerShell 5.1 (có sẵn trên Windows 10/11/Server) hoặc
 Mở PowerShell bằng quyền Administrator (để đọc được nhiều thư mục hơn), đóng Chrome/Edge/Firefox, ZAP, Screaming Frog và dừng job Selenium/Puppeteer, rồi dán một lệnh duy nhất. Nó dọn, quét, ghi report HTML, **upload report lên S3 Upload Tool** và mở bằng Chrome kèm **trang QR** của link:
 
 ```powershell
-[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072; & ([scriptblock]::Create((irm https://raw.githubusercontent.com/ynguyengravity/setup-github-runner/win-scan/scan.ps1))) -Clean -Upload -Open -CleanItems temp,npm,chrome-model,firefox-cache,wu,hibernate,devcache,browser-cache,windows-logs,google-updater,zap-sessions,screamingfrog,node-modules-old
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072; & ([scriptblock]::Create((irm https://raw.githubusercontent.com/ynguyengravity/setup-github-runner/win-scan/scan.ps1))) -Clean -Upload -Open -CleanItems temp,npm,chrome-model,firefox-cache,wu,hibernate,devcache,build-cache,recycle-bin,browser-cache,windows-logs,google-updater,zap-sessions,screamingfrog,node-modules-old
 ```
 
 - Lệnh **không có `-Yes`**: script đo dung lượng từng mục, liệt kê, rồi hỏi `y/N` trước khi xoá. Xem số rồi mới gõ `y`.
-- Các mục dọn: Temp (file cũ hơn 1 ngày), cache npm, model AI của Chrome, cache Firefox, cache Windows Update, tắt Hibernate (xoá `hiberfil.sys`), cache `.cache` của Selenium/Puppeteer, cache Edge/Chrome, log Windows cũ, `crx_cache` của Google; và ba mục dữ liệu: session ZAP, dữ liệu crawl Screaming Frog cũ hơn 30 ngày, `node_modules` của project không động tới trên 90 ngày. Nhóm cache/log tạo lại được; **ba mục dữ liệu thì xoá rồi không lấy lại được (hoặc phải tải lại)**: xem bảng dung lượng rồi mới gõ `y`, và xác nhận với chủ máy trước khi xoá session ZAP.
+- Các mục dọn: Temp (file cũ hơn 1 ngày), cache npm, model AI của Chrome, cache Firefox, cache Windows Update, tắt Hibernate (xoá `hiberfil.sys`), cache Selenium/Puppeteer/Cypress/node-gyp, cache build Maven/NuGet/Gradle, thùng rác, cache Edge/Chrome/WebView (không đụng dữ liệu offline của site), log cũ của Windows/MongoDB/SQL Server, `crx_cache` của Google; và ba mục dữ liệu: session ZAP, dữ liệu crawl Screaming Frog cũ hơn 30 ngày, `node_modules` của project không động tới trên 90 ngày. Nhóm cache/log tạo lại được; **ba mục dữ liệu thì xoá rồi không lấy lại được (hoặc phải tải lại)**: xem bảng dung lượng rồi mới gõ `y`, và xác nhận với chủ máy trước khi xoá session ZAP.
 - Thứ tự: dọn trước, quét sau, nên report và snapshot phản ánh trạng thái sau khi dọn; report có mục **Đã dọn** và tự so với snapshot gần nhất trước hôm nay.
 - Phần đầu bật TLS 1.2 (cần cho Windows cũ, vô hại với Windows mới). Dạng `& ([scriptblock]::Create(...))` cho phép truyền tham số và không làm bẩn session.
 - Cùng lượt quét, script **kiểm kê axios** (phiên bản, bản bị cài mã độc 1.14.1/0.30.4, dấu vết RAT) và hiện ở tab **axios** của report. Nó quét thêm các ổ cố định khác (D:, E:, ...) chỉ để tìm axios; nếu ổ đó rất lớn, thêm `-NoOtherDrives` vào cuối lệnh. Chi tiết ở mục *Kiểm tra axios*.
@@ -32,7 +32,7 @@ Mở PowerShell bằng quyền Administrator (để đọc được nhiều thư
 | `-NoSave` | Không lưu snapshot (HTML vẫn ghi) | tắt |
 | `-Clean` | Dọn các thứ xoá được (xem mục *Dọn dẹp*) | tắt |
 | `-CleanItems` | Mục cần dọn: `temp, npm, chrome-model, firefox-cache, wu, devcache, hibernate`, hoặc `all` | `temp, npm, chrome-model, firefox-cache, wu` |
-| `-OlderThanDays` | Với `zap-sessions`, `screamingfrog`: chỉ xoá thứ không sửa trong từng đó ngày | 30 |
+| `-OlderThanDays` | Với `zap-sessions`, `screamingfrog`, `windows-logs`: chỉ xoá thứ không sửa trong từng đó ngày (từ 1 trở lên; `node-modules-old` dùng tối thiểu 90) | 30 |
 | `-DryRun` | Chỉ đo dung lượng sẽ giải phóng, không xoá gì (cùng `-Clean`) | tắt |
 | `-Yes` | Không hỏi xác nhận (cùng `-Clean`) | tắt |
 | `-NoScan` | Chỉ dọn, bỏ qua bước quét ổ đĩa (cùng `-Clean`) | tắt |
@@ -90,14 +90,16 @@ Xoá các thứ an toàn để xoá, rút ra từ kết quả quét thực tế.
 | `chrome-model` | model AI on-device của Chrome (`Chrome\User Data\OptGuideOnDeviceModel`) | có | không |
 | `firefox-cache` | `cache2` trong mọi profile Firefox | có | không |
 | `wu` | `C:\Windows\SoftwareDistribution\Download` (dừng rồi bật lại dịch vụ `wuauserv`, `bits`) | có | có |
-| `devcache` | `~\.cache\selenium` và `~\.cache\puppeteer` (lần chạy test sau phải tải lại vài GB) | không | không |
-| `browser-cache` | `Cache`, `Code Cache`, `GPUCache`, `DawnCache`, `Service Worker\CacheStorage`, shader cache trong mọi profile Edge và Chrome (đóng trình duyệt trước) | không, chỉ khi gọi tên | không |
-| `windows-logs` | `C:\Windows\Logs`, `Panther`, `ProgramData\Microsoft\Windows\WER`: chỉ file cũ hơn `-OlderThanDays` ngày | không, chỉ khi gọi tên | có |
+| `devcache` | `~\.cache\selenium`, `~\.cache\puppeteer`, `Local\Cypress\Cache`, `Local\node-gyp\Cache` (lần chạy test/build sau phải tải lại vài GB) | không | không |
+| `build-cache` | `~\.m2\repository`, `~\.nuget\packages`, `~\.gradle\caches`, `NuGet\v3-cache` (build lần sau phải tải lại từ mạng) | không, chỉ khi gọi tên | không |
+| `recycle-bin` | `$Recycle.Bin` của mọi ổ cố định | không, chỉ khi gọi tên | có |
+| `browser-cache` | `Cache`, `Code Cache`, `GPUCache`, `DawnCache`, `Service Worker\CacheStorage`, shader cache trong mọi profile Edge và Chrome (chỉ thư mục profile thật), và WebView2 của thành phần Windows và SortSite. Không đụng `Service Worker\CacheStorage` vì đó là dữ liệu offline của site (đóng trình duyệt trước) | không, chỉ khi gọi tên | không |
+| `windows-logs` | `C:\Windows\Logs` (trừ `MeasuredBoot`), `Panther`, `WER`, `USOShared\Logs`, `EdgeUpdate\Log`, log của MongoDB và SQL Server Setup: chỉ file cũ hơn `-OlderThanDays` ngày | không, chỉ khi gọi tên | có |
 | `google-updater` | `GoogleUpdater\crx_cache` trong `Program Files` và `Program Files (x86)` (tự tạo lại) | không, chỉ khi gọi tên | có |
 | `hibernate` | `powercfg /h off` (xoá `hiberfil.sys`, tắt luôn Fast Startup) | không | có |
 | `zap-sessions` | `~\ZAP\sessions` và `~\OWASP ZAP\sessions`: chỉ file không sửa trong `-OlderThanDays` ngày (mặc định 30). Session ZAP là kết quả quét bảo mật, nên xác nhận với chủ máy trước | không, chỉ khi gọi tên | không |
 | `screamingfrog` | `~\.ScreamingFrogSEOSpider\ProjectInstanceData`: xoá **nguyên** thư mục của lần crawl nào có file mới nhất cũ hơn `-OlderThanDays` ngày (không xoá lẻ file). Đóng Screaming Frog trước | không, chỉ khi gọi tên | không |
-| `node-modules-old` | `node_modules` của project (thư mục có `package.json`) trong thư mục user và các ổ cố định khác, nếu `package.json`, `node_modules` và `.package-lock.json` đều không sửa trong tối thiểu 90 ngày. Xoá **trọn** thư mục rồi cài lại bằng `npm ci`; bỏ qua thư mục `.` ẩn, `AppData`, symlink và runner CI ở gốc ổ C: | không, chỉ khi gọi tên | không |
+| `node-modules-old` | `node_modules` của project trong thư mục user và các ổ cố định khác, chỉ khi **cả bốn điều** đúng: project có `package.json` **và lockfile** (để `npm ci` cài lại được); **không file nào** trong project (code, config, build, git) được sửa trong tối thiểu 90 ngày; không có tiến trình nào đang chạy với đường dẫn project; `node_modules` là thư mục thật (không phải junction/symlink). Xoá **trọn** thư mục. Bỏ qua thư mục `.` ẩn, `AppData`, `scoop`, `inetpub`, runner CI, app Electron (`resources\app`). Khi đo hoặc `-DryRun`, script **in từng đường dẫn và dung lượng** sẽ xoá | không, chỉ khi gọi tên | không |
 
 `zap-sessions`, `screamingfrog` và `node-modules-old` là **dữ liệu người dùng/project**, không phải cache: chúng chỉ chạy khi bạn gọi tên trong `-CleanItems` và **không** nằm trong `all`. Nên chạy với `-DryRun` hoặc không có `-Yes` để xem dung lượng và được hỏi trước. Ví dụ gọi tên: `-CleanItems temp,npm,hibernate,zap-sessions,screamingfrog`.
 
