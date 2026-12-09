@@ -192,7 +192,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/ynguyengravity/setup-github-
 
 | Tham số | Ý nghĩa | Mặc định |
 |---|---|---|
-| `--path DIR` | Thư mục cần quét (dùng nhiều lần được) | `/Users`, `/Applications`, `/Library`, `/opt`, `/usr/local`, `/private/var/log`, `/private/var/folders`, `/private/tmp`, `/private/var/tmp`, `/cores`, và các thư mục tự tạo ở gốc ổ (vd. `/actions-runner`) |
+| `--path DIR` | Thư mục cần quét (dùng nhiều lần được) | `/Users`, `/Applications`, `/Library`, `/System/Library/AssetsV2` (runtime Simulator iOS, model Apple Intelligence: thường chục GB), `/opt`, `/usr/local`, `/private/var/log`, `/private/var/folders`, `/private/tmp`, `/private/var/tmp`, `/cores`, và các thư mục tự tạo ở gốc ổ (vd. `/actions-runner`) |
 | `--out FILE` | Đường dẫn file HTML | `<state-dir>/reports/<ngày>.html` |
 | `--open` | Mở report bằng Chrome (không có Chrome thì trình duyệt mặc định) | tắt |
 | `--vs YYYY-MM-DD` | Ngày snapshot cũ để so sánh | snapshot ngay trước hôm nay |
@@ -211,21 +211,21 @@ bash <(curl -fsSL https://raw.githubusercontent.com/ynguyengravity/setup-github-
 
 ## Dọn dẹp trên macOS (`--clean`)
 
-Chỉ xoá **bên trong thư mục của chính bạn** (`~`, `$TMPDIR`, `/tmp`), giữ lại thư mục gốc, không đi theo symlink (symlink trỏ ra ngoài bị bỏ qua), không chạy bằng root. Mục nào cũng là cache/log/temp tự tạo lại; không có mục xoá dữ liệu cá nhân hay project.
+Chỉ xoá **bên trong thư mục của chính bạn** (`~`, `$TMPDIR`, `/tmp`), giữ lại thư mục gốc, không chạy bằng root. Mỗi thư mục đích được giải symlink ở **mọi cấp** và phải khớp đúng đường dẫn dự kiến (symlink ở bất kỳ cấp nào thì bỏ qua); việc xoá **không đi qua ổ/mount point khác** (`find -xdev`); đường dẫn có ký tự điều khiển (vd. xuống dòng) bị bỏ. Mục nào cũng là cache/log/temp tự tạo lại; không có mục xoá dữ liệu cá nhân hay project. Với `temp` và `user-caches` script **không xoá lẻ file trong một cây đang dùng**: chỉ xoá cả mục con trực tiếp khi *toàn bộ cây* của nó thuộc về bạn và không file nào được sửa trong N ngày (đọc/dùng không tính là sửa, nên cache lâu không ghi có thể bị coi là cũ và app phải tải lại).
 
 | Mục | Xoá gì | Mặc định |
 |---|---|---|
-| `temp` | File của bạn cũ hơn 3 ngày trong `$TMPDIR` và `/tmp` | có |
+| `temp` | Mục con của `$TMPDIR` và `/tmp` mà cả cây không được sửa từ 3 ngày (giữ lại dấu vết RAT axios làm bằng chứng) | có |
 | `npm` | `~/.npm/_cacache`, `~/.npm/_logs` | có |
 | `chrome-model` | Model AI on-device của Chrome (`OptGuideOnDeviceModel`) | có |
 | `firefox-cache` | `~/Library/Caches/Firefox` | có |
 | `homebrew-cache` | `~/Library/Caches/Homebrew` (bản tải về) | có |
 | `devcache` | Cache Selenium, Puppeteer, Playwright, Cypress, node-gyp | gọi tên |
-| `build-cache` | Cache Gradle, Maven, NuGet, Cargo, CocoaPods, SwiftPM, Go, pip, Yarn | gọi tên |
+| `build-cache` | Cache Gradle, NuGet, Cargo, CocoaPods, SwiftPM, Go, pip, Yarn. **Không gồm Maven** (`~/.m2/repository` chứa artifact `mvn install` không tải lại được) | gọi tên |
 | `xcode-cache` | `DerivedData`, `* DeviceSupport`, `CoreSimulator/Caches` | gọi tên |
 | `browser-cache` | Cache Chrome/Edge/Brave/Opera (`Cache`, `Code Cache`, `GPUCache`, ...) | gọi tên |
-| `user-caches` | File trong `~/Library/Caches` không sửa từ `--older-than-days` ngày | gọi tên |
-| `user-logs` | File trong `~/Library/Logs` (kể cả báo cáo crash) không sửa từ `--older-than-days` ngày | gọi tên |
+| `user-caches` | Mục con của `~/Library/Caches` mà cả cây không được sửa từ `--older-than-days` ngày | gọi tên |
+| `user-logs` | File trong `~/Library/Logs` (kể cả báo cáo crash) không được sửa từ `--older-than-days` ngày | gọi tên |
 | `trash` | `~/.Trash` (Terminal cần Full Disk Access, nếu không báo "không đọc được") | gọi tên |
 
 Mặc định liệt kê dung lượng từng mục rồi hỏi `y/N`; chạy không tương tác phải thêm `--yes`. Dọn trước, quét sau, nên report và snapshot phản ánh trạng thái sau khi dọn và có mục **Đã dọn**. Không có mục cần `sudo` (vd. `/Library/Caches`, `/private/var/log`): các mục đó chỉ xuất hiện trong tab **Gợi ý dọn** để bạn tự xử lý. Bản macOS **không** có các mục dành riêng cho máy Windows của Gravity (`node-modules-axios`, `cullat-repos`, `zap-sessions`, `screamingfrog`, `node-modules-old`).
@@ -245,12 +245,13 @@ Các nguồn không nêu cơ chế duy trì (LaunchAgent/LaunchDaemon) trên mac
 ## Cách quét và khác biệt so với Windows
 
 - Bộ quét là perl nhúng trong `scan.sh`, **chia việc theo thư mục ở độ sâu 3 rồi chia cho `--workers` tiến trình** (`fork`), mỗi tiến trình ghi kết quả ra file tạm và tiến trình cha gộp lại.
-- Kích thước là **dung lượng thực chiếm trên ổ** (`st_blocks`, như `du`), không phải kích thước logic: file sparse (vd. `Docker.raw`) và file nén APFS được tính theo phần đã cấp phát. File iCloud/OneDrive chưa tải về (dataless) thường có phần cấp phát bằng 0 nên không bị tính, nhưng điều này **chưa thử** vì máy dev không có iCloud/OneDrive. Hard link chỉ tính một lần (trong từng tiến trình quét). Đã đối chiếu với `du -sk` trên các thư mục thật: khớp từng KB.
+- Kích thước là **dung lượng thực chiếm trên ổ** (`st_blocks`, như `du`), không phải kích thước logic: file sparse (vd. `Docker.raw`) và file nén APFS được tính theo phần đã cấp phát. File iCloud/OneDrive chưa tải về (dataless) thường có phần cấp phát bằng 0 nên không bị tính, nhưng điều này **chưa thử** vì máy dev không có iCloud/OneDrive. Hard link chỉ tính một lần trên toàn bộ các tiến trình quét (mỗi inode được "đánh dấu" bằng một file rỗng trong thư mục tạm). Đã đối chiếu với `du -sk` trên các thư mục thật: khớp từng KB.
 - Không đi qua ổ/volume khác (như `du -x`) và không theo symlink. Ổ ngoài trong `/Volumes` không được quét.
 - Ổ chứa dữ liệu là `/System/Volumes/Data`; "đã dùng" = tổng − trống của cả container APFS, nên phần "không thấy trong vùng quét" gồm cả macOS (volume System), swap/VM, snapshot Time Machine cục bộ và thư mục không đọc được. Dung lượng "purgeable" mà Finder tính là trống thì `df` không tính.
-- Thư mục bị macOS chặn (TCC/SIP) hoặc của người dùng khác được liệt kê trong report; dung lượng của chúng rơi vào phần "không thấy".
+- Thư mục bị macOS chặn (TCC/SIP) hoặc của người dùng khác được liệt kê trong report; dung lượng của chúng rơi vào phần "không thấy". Phần "không thấy" còn gồm các volume System/Preboot/Recovery/VM (khoảng 25-40 GB), snapshot Time Machine cục bộ và `/System` (volume chỉ đọc).
+- Nếu một tiến trình quét bị chết giữa chừng (hết RAM, bị dừng), report hiện khung đỏ **"Lần quét này CHƯA TRỌN VẸN"** (cả ở tab axios), console cảnh báo và **snapshot không được lưu** để lần sau không so sánh nhầm. Chạy lại.
 - Tab **Gợi ý dọn** dùng bảng quy tắc riêng cho macOS (Xcode, Simulator, Homebrew, Docker, backup iPhone, bộ cài macOS, cache trình duyệt, ...). Lệnh xoá chép ra là `rm -rf -- '<đường dẫn>'`, chỉ được sao chép chứ không tự chạy.
-- Tên file có ký tự đặc biệt (dấu nháy, `<script>`, xuống dòng) được thoát đúng trong report; file có xuống dòng trong tên vẫn được cộng vào tổng nhưng không được liệt kê riêng.
+- Tên file có ký tự đặc biệt (dấu nháy, `<script>`, xuống dòng) được thoát đúng trong report; file có xuống dòng trong tên vẫn được cộng vào tổng nhưng không được liệt kê riêng. Chuỗi phiên bản axios lạ (không phải dạng `1.2.3`, vd. chứa `=`, xuống dòng) bị bỏ thay vì đưa vào report/CSV.
 
 ## Trạng thái kiểm chứng (macOS)
 
@@ -260,4 +261,8 @@ Các nguồn không nêu cơ chế duy trì (LaunchAgent/LaunchDaemon) trên mac
 
 ✅ **Upload và QR:** thử với máy chủ giả trên localhost (đúng đường dẫn `/api/upload`, trường `file_0` là file report và `path_0`), trang QR mở trong Chrome và **ảnh chụp được giải mã ra đúng URL** bằng bộ giải mã QR của macOS. Giao diện report được thử trong Chrome headless, không có lỗi JS.
 
-⚠️ **Chưa kiểm chứng:** upload tới S3 Upload Tool thật từ máy macOS; máy Mac khác (Intel, macOS cũ hơn, máy có Full Disk Access khác nhau); các hộp thoại TCC lần đầu; mục `trash` khi thiếu Full Disk Access; `--open` thật (chỉ thử với lệnh `open` giả); chạy qua `curl | bash`. Lần đầu dùng `--clean` trên máy mới hãy thêm `--dry-run --no-scan` để xem trước.
+✅ **Chạy thật trên một máy Mac khác (2026-12-09, máy QC `C07HQ0YCQ6NY`, Apple silicon, có JAMF/Huntress):** quét mặc định 489.991 thư mục, 747.185 file trong 114 giây, không lỗi; `--upload` lên S3 Upload Tool **thật** chạy trọn, trang QR quét ra đúng link và report tải về mở được; 15 bản axios nhặt đúng (không bản độc, không dấu vết RAT). Lần chạy này phát hiện **vùng quét mặc định thiếu `/System/Library/AssetsV2`** (đã bổ sung, xem trên).
+
+✅ **Review độc lập** (một agent đọc toàn bộ script và chạy các ca thử trên `$HOME` giả) tìm ra và đã sửa: `temp`/`user-caches` từng xoá lẻ file trong cây đang dùng, dọn dẹp đi qua mount point, symlink ở cấp giữa thoát được ra ngoài `$HOME`, tên thư mục có xuống dòng, tên mục dọn sai không dừng script, hard link bị tính nhiều lần giữa các tiến trình, quét lỗi nhưng report trông như đầy đủ, `HOME=//`, Maven trong `build-cache`, vài gợi ý "xoá được" quá rộng trong tab Gợi ý dọn. Mỗi ca đã được chạy lại để xác nhận.
+
+⚠️ **Chưa kiểm chứng:** Mac Intel và macOS cũ hơn; máy đã cấp Full Disk Access (máy QC ở trên có 128 thư mục trong `~/Library` bị chặn, nhiều khả năng do chưa cấp); các hộp thoại TCC lần đầu; `--clean` chạy thật trên `$HOME` thật (mới thử trên `$HOME` giả); mục `trash` khi thiếu Full Disk Access; `--open` thật (chỉ thử với lệnh `open` giả); chạy qua `curl | bash`. Lần đầu dùng `--clean` trên máy mới hãy thêm `--dry-run --no-scan` để xem trước.

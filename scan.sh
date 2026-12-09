@@ -147,12 +147,17 @@ fi
 
 for p in "${SCAN_PATHS[@]}"; do
     [ -d "$p" ] || die "Không thấy thư mục: $p"
+    [ "$(cd -P -- "$p" 2>/dev/null && pwd -P)" != "/" ] || die "Không quét được gốc / một lần (dùng --path cho từng thư mục, vd. /Users)."
 done
 [ -n "${HOME:-}" ] && [ -d "$HOME" ] || die "Không xác định được thư mục home (\$HOME)."
 case "$HOME" in /*) ;; *) die "\$HOME không phải đường dẫn tuyệt đối: $HOME" ;; esac
+# bỏ dấu / thừa ở cuối ($HOME=/Users/a/ hoặc //)
+while [ "${HOME%/}" != "$HOME" ] && [ -n "${HOME%/}" ]; do HOME=${HOME%/}; done
 UID_NUM=$(id -u)
-if [ "$CLEAN" -eq 1 ] && { [ "$UID_NUM" = "0" ] || [ "$HOME" = "/" ]; }; then
-    die "Không chạy --clean bằng root hoặc khi \$HOME là /. Chạy bằng tài khoản người dùng thường, không dùng sudo."
+HOME_PHYS=$(cd -P -- "$HOME" 2>/dev/null && pwd -P)
+if [ "$CLEAN" -eq 1 ]; then
+    [ "$UID_NUM" != "0" ] || die "Không chạy --clean bằng root. Chạy bằng tài khoản người dùng thường, không dùng sudo."
+    case "$HOME_PHYS" in /?*/?*) ;; *) die "\$HOME không hợp lệ cho --clean (cần dạng /Users/<tên>): $HOME" ;; esac
 fi
 [ -x /usr/bin/perl ] || die "Không thấy /usr/bin/perl (macOS thường có sẵn)."
 
@@ -205,7 +210,8 @@ use strict;
 use warnings;
 no warnings 'recursion';
 use POSIX ();
-use Fcntl qw(:flock);
+use Fcntl qw(:flock O_WRONLY O_CREAT O_EXCL);
+use Errno qw(EEXIST);
 use Time::HiRes ();
 use Encode ();
 use Getopt::Long qw(GetOptions);
@@ -425,7 +431,8 @@ my $bigf_b = $o{file_kb} * 1024;
 sub default_roots {
     my @c = ('/Users');
     push @c, $ENV{HOME} if defined $ENV{HOME} && length $ENV{HOME};
-    push @c, '/Applications', '/Library', '/opt', '/usr/local', '/private/var/log', '/private/var/folders', '/private/tmp', '/private/var/tmp', '/cores';
+    # /System/Library/AssetsV2 nằm trên ổ dữ liệu (runtime Simulator iOS, model Apple Intelligence, tài sản macOS): thường chục GB
+    push @c, '/Applications', '/Library', '/System/Library/AssetsV2', '/opt', '/usr/local', '/private/var/log', '/private/var/folders', '/private/tmp', '/private/var/tmp', '/cores';
     # các thư mục ở gốc ổ đĩa ngoài mấy thư mục hệ thống (vd. /actions-runner, /work)
     my %skip = map { $_ => 1 } qw(System Users Volumes Applications Library bin sbin usr dev etc home net private tmp var cores opt Network);
     if (opendir(my $dh, '/')) {
@@ -504,8 +511,21 @@ sub read_version {
     local $/;
     my $text = <$fh>;
     close($fh);
-    return $1 if defined $text && $text =~ /"version"\s*:\s*"([^"]*)"/;
+    if (defined $text && $text =~ /"version"\s*:\s*"([^"]*)"/) {
+        my $v = $1;
+        # chỉ nhận chuỗi phiên bản dạng thường: giá trị lạ (xuống dòng, ký tự điều khiển, bắt đầu bằng = + - @) bị bỏ
+        return $v =~ /\A[0-9][A-Za-z0-9._+~-]{0,63}\z/ ? $v : '';
+    }
     return '';
+}
+
+# hard link chỉ tính một lần trên TOÀN BỘ các tiến trình: tiến trình đầu tiên tạo được file đánh dấu thì "sở hữu" inode đó
+sub claim_ino {
+    my ($dev, $ino) = @_;
+    my $key = "$dev:$ino";
+    return 0 if $seen_ino{$key}++;
+    if (sysopen(my $fh, "$work/ino/$dev.$ino", O_WRONLY | O_CREAT | O_EXCL, 0600)) { close($fh); return 1; }
+    return $! == EEXIST ? 0 : 1;   # lỗi khác (vd. đầy ổ): vẫn tính, có thể dư chứ không thiếu
 }
 
 sub write_progress {
@@ -542,7 +562,7 @@ sub scan_dir {
             push @pkgs, ['plain-crypto-js', $p, ''] if $in_nm && lc($name) eq 'plain-crypto-js';
         } elsif (-f _) {
             if ($s[3] > 1) {
-                next if $seen_ino{"$s[0]:$s[1]"}++;   # hard link chỉ tính một lần
+                next unless claim_ino($s[0], $s[1]);   # hard link chỉ tính một lần (trên mọi tiến trình)
             }
             my $len = $s[12] * 512;   # dung lượng thực chiếm trên ổ (như du), file nén/sparse tính theo phần đã cấp phát
             my $mt = $s[9] > 0 ? $s[9] : 0;
@@ -628,6 +648,7 @@ sub run_worker {
     POSIX::_exit($err eq '' ? 0 : 1);
 }
 
+mkdir("$work/ino");
 my $started = time();
 print STDERR 'Mornintor: quét ' . join(', ', @roots) . "\n";
 
@@ -671,7 +692,10 @@ if (@units) {
         my $pid = waitpid(-1, POSIX::WNOHANG());
         if ($pid > 0) {
             my $id = delete $kids{$pid};
-            push @worker_errors, "tiến trình $id thoát với mã " . ($? >> 8) if $? != 0;
+            if ($? != 0) {
+                my $sig = $? & 127;
+                push @worker_errors, "tiến trình $id " . ($sig ? "bị dừng bởi tín hiệu $sig" : 'thoát với mã ' . ($? >> 8));
+            }
             next;
         }
         if ($pid < 0) { last; }
@@ -754,8 +778,11 @@ $scan_seconds = 0 if $scan_seconds < 0;
 $dircount = $plan_dirs + $worker_dirs;
 $filecount = $plan_files + $worker_files;
 
-if (@worker_errors) {
-    print STDERR "CẢNH BÁO: quét chưa trọn vẹn, kết quả có thể thiếu: " . join('; ', @worker_errors) . "\n";
+my $incomplete = @worker_errors ? 1 : 0;
+my $incomplete_msg = join('; ', @worker_errors);
+if ($incomplete) {
+    print STDERR "CẢNH BÁO: quét chưa trọn vẹn, kết quả có thể thiếu: $incomplete_msg\n";
+    print STDERR "CẢNH BÁO: snapshot lần này không được lưu (để lần sau không so sánh nhầm). Hãy chạy lại.\n" unless $o{no_save};
 }
 
 # axios: bỏ trùng
@@ -934,7 +961,7 @@ if (defined $o{ioc_file} && -f $o{ioc_file}) {
 
 my @pk_rows = map { '[' . jstr($_->[0]) . ',' . jstr($_->[1]) . ',' . jstr($_->[2]) . ']' } @pk;
 my @j;
-push @j, '"v":2', '"os":"mac"', '"title":' . jstr($title), '"machine":' . jstr($machine), '"date":' . jstr($date), '"time":' . jstr($time_iso);
+push @j, '"v":2', '"os":"mac"', '"incomplete":' . ($incomplete ? 'true' : 'false'), '"incompleteMsg":' . jstr($incomplete_msg), '"title":' . jstr($title), '"machine":' . jstr($machine), '"date":' . jstr($date), '"time":' . jstr($time_iso);
 push @j, '"sec":' . $started, '"seconds":' . $scan_seconds, '"drive":' . jstr($drive);
 push @j, '"totalKb":' . $total_kb, '"freeKb":' . $free_kb, '"usedKb":' . $used_kb;
 push @j, '"scanDirs":' . $dircount, '"scanFiles":' . $filecount;
@@ -975,7 +1002,7 @@ if (defined $o{out} && length $o{out}) {
 spit($out_file, $html);
 spit("$report_dir/latest.html", $html) if $is_default_out;
 
-if (!$o{no_save}) {
+if (!$o{no_save} && !$incomplete) {
     mkdirs($data_dir);
     save_snapshot("$data_dir/$date.tsv");
     my $cutoff = POSIX::strftime('%Y-%m-%d', localtime(time() - $RETENTION_DAYS * 86400));
@@ -1038,7 +1065,7 @@ if (@den) {
     print grp(scalar(@den)) . " thư mục không đọc được (cấp Full Disk Access cho Terminal trong System Settings > Privacy & Security rồi chạy lại để đọc thêm)\n";
 }
 print "Report HTML: $out_file\n";
-print "Snapshot: $data_dir\n" unless $o{no_save};
+print "Snapshot: $data_dir\n" unless $o{no_save} || $incomplete;
 spit("$work/report_path", $out_file);
 exit 0;
 MORNINTOR_PERL_EOF
@@ -1732,6 +1759,7 @@ function renderOverview() {
   s += '</div>';
   if (D.freeKb < D.opts.warnFreeKb) s += '<div class="warn">Ổ đĩa chỉ còn ' + esc(fmtKb(D.freeKb)) + ' trống.</div>';
   if (old && (old.freeKb - D.freeKb) > D.opts.warnDropKb) s += '<div class="warn">Mất ' + esc(fmtKb(old.freeKb - D.freeKb)) + ' dung lượng trống kể từ ' + esc(old.date) + '.</div>';
+  if (D.incomplete) s += '<div class="alert"><b>Lần quét này CHƯA TRỌN VẸN</b> (' + esc(D.incompleteMsg || '') + '). Dung lượng và kiểm kê axios có thể thiếu; snapshot không được lưu. Hãy chạy lại.</div>';
   if (axAlert) s += '<div class="alert"><b>CÓ DẤU HIỆU axios bị cài mã độc.</b> <button data-tab="axios">Xem tab axios</button></div>';
   if (D.cleanHtml) s += '<div id="cleanbox">' + D.cleanHtml + '</div>';
 
@@ -1910,7 +1938,8 @@ function axBanner() {
     AX.ioc.forEach(function (i) { s += '<li>' + esc(i) + '</li>'; });
     return s + '</ul></div>';
   }
-  return '<div class="okbox">Không thấy axios bản bị cài mã độc (' + AX.bad.map(esc).join(', ') + '), không thấy thư mục <code>plain-crypto-js</code> và không thấy dấu vết RAT trên máy này. Đây là kiểm tra tại thời điểm quét: mã độc tự xoá một phần dấu vết nên kết quả không chứng minh máy chưa từng cài. Hai bản độc chỉ tồn tại khoảng 3 giờ ngày 31/03/2026.</div>';
+  var note = (D.incomplete ? ' <b>Lần quét này chưa trọn vẹn nên kết quả có thể thiếu.</b>' : '') + (D.denied && D.denied.length ? ' Có ' + fmtN(D.denied.length) + ' thư mục không đọc được (chưa được kiểm tra).' : '');
+  return '<div class="' + (D.incomplete ? 'alert' : 'okbox') + '">Không thấy axios bản bị cài mã độc (' + AX.bad.map(esc).join(', ') + '), không thấy thư mục <code>plain-crypto-js</code> và không thấy dấu vết RAT trên máy này. Đây là kiểm tra tại thời điểm quét: mã độc tự xoá một phần dấu vết nên kết quả không chứng minh máy chưa từng cài. Hai bản độc chỉ tồn tại khoảng 3 giờ ngày 31/03/2026.' + note + '</div>';
 }
 function axCmp(x, y) {
   if (AXORD[x.st] !== AXORD[y.st]) return AXORD[x.st] - AXORD[y.st];
@@ -2478,6 +2507,8 @@ cat >"$WORK/hints.txt" <<'MORNINTOR_HINTS_EOF'
 # Khớp mẫu đầu tiên, nên mẫu cụ thể đặt trước mẫu chung.
 s @@ /\.Trash(/|$) @@ Thùng rác - Finder > Empty Trash
 r @@ /Install macOS [^/]*\.app|/macOS Install Data|/Library/Updates @@ Bộ cài/bản cập nhật macOS đã tải - xoá được nếu không cần cài lại
+r @@ /AssetsV2/com_apple_MobileAsset_iOSSimulatorRuntime @@ Runtime Simulator iOS đã tải - xoá runtime không dùng ở Xcode > Settings > Platforms (không xoá tay)
+k @@ /System/Library/AssetsV2 @@ Tài sản hệ thống (model Apple Intelligence, font, từ điển, bản cập nhật) - macOS tự quản lý, không xoá tay
 r @@ /Library/Developer/CoreSimulator @@ Simulator iOS/watchOS - `xcrun simctl delete unavailable`, xoá runtime không dùng ở Xcode > Settings > Platforms
 s @@ /Library/Developer/Xcode/DerivedData @@ Xcode DerivedData - xoá được, build lại sẽ tự tạo
 s @@ /Library/Developer/Xcode/(iOS|watchOS|tvOS|visionOS) DeviceSupport @@ Symbol thiết bị của Xcode - xoá được, tải lại khi cắm máy
@@ -2486,11 +2517,12 @@ k @@ /Library/Developer/CommandLineTools @@ Command Line Tools - thành phần h
 r @@ /Library/Application Support/MobileSync/Backup @@ Backup iPhone/iPad - xoá backup cũ trong Finder
 r @@ /Library/Containers/com\.docker\.docker|/\.docker(/|$)|/Docker\.raw|/Docker\.qcow2 @@ Docker Desktop - `docker system prune -a`, thu nhỏ đĩa ảo trong Settings > Resources
 r @@ /node_modules @@ node_modules - xoá ở project không dùng (npx npkill)
-s @@ /\.npm(/|$)|/\.yarn|/Library/Caches/Yarn|/\.pnpm-store|/Library/pnpm|/\.bun @@ Cache package JS - `npm cache clean --force` / `pnpm store prune`
+s @@ /\.npm(/|$)|/\.yarn/berry|/\.cache/yarn|/Library/Caches/Yarn|/\.pnpm-store|/Library/pnpm|/\.bun/install/cache @@ Cache package JS - `npm cache clean --force` / `pnpm store prune`
 s @@ /OptGuideOnDeviceModel|/optimization_guide_model_store @@ Model AI on-device của Chrome - xoá được, Chrome tự tải lại
 s @@ /Library/Caches/Homebrew @@ Cache tải về của Homebrew - `brew cleanup --prune=all`
 r @@ /opt/homebrew|/usr/local/(Cellar|Homebrew|opt|lib) @@ Homebrew - `brew autoremove`, `brew uninstall` formula không dùng
-s @@ /\.gradle/caches|/\.m2/repository|/\.nuget|/\.cargo/registry|/\.rustup|/go/pkg|/\.pub-cache|/\.cocoapods|/Library/Caches/(CocoaPods|go-build|pip|org\.swift\.swiftpm) @@ Cache build/dependency - xoá được, sẽ tải lại
+r @@ /\.m2/repository|/\.rustup @@ Maven local repo (chứa artifact `mvn install` không tải lại được) / toolchain Rust - xem lại trước khi xoá
+s @@ /\.gradle/caches|/\.nuget|/\.cargo/registry|/go/pkg|/\.pub-cache|/\.cocoapods|/Library/Caches/(CocoaPods|go-build|pip|org\.swift\.swiftpm) @@ Cache build/dependency - xoá được, sẽ tải lại
 r @@ /\.ollama|/huggingface|/\.cache/(lm-studio|torch)|/\.lmstudio @@ Model AI - xoá model không dùng
 s @@ /Library/Logs/DiagnosticReports|/Library/Logs/CrashReporter|/CrashReporter @@ Báo cáo crash - xoá được
 r @@ /\.vscode|/Library/Application Support/(Code|Cursor)/ @@ VS Code/Cursor - CachedData, workspaceStorage, extension không dùng xoá được
@@ -2505,9 +2537,10 @@ r @@ /\.android|/Library/Android/sdk|/Android/Sdk @@ Android SDK/AVD - xoá syst
 r @@ /miniconda|/anaconda|/\.conda|/\.pyenv|/\.?venv(/|$) @@ Python env - `conda clean -a`, xoá env không dùng (tạo lại bằng pip install)
 r @@ /Adobe|/Steam/steamapps|/Epic Games @@ Adobe/game - gỡ hoặc dọn cache trong ứng dụng
 r @@ /\.git(/|$) @@ Lịch sử git - `git gc --aggressive`, hoặc clone nông (--depth 1)
-s @@ /private/var/folders|/private/tmp|/private/var/tmp @@ Temp - xoá được (đóng ứng dụng trước)
+s @@ /private/tmp|/private/var/tmp @@ Temp - xoá được (đóng ứng dụng trước)
+r @@ /private/var/folders @@ Temp/cache hệ thống theo người dùng - đóng ứng dụng rồi mới xoá phần cũ (`--clean-items temp` chỉ xoá mục đã cũ), hoặc khởi động lại để macOS tự dọn
 s @@ /Library/Logs(/|$)|/private/var/log @@ Log - xoá được
-s @@ /Library/Caches(/|$)|/\.cache(/|$)|/Caches?$ @@ Cache ứng dụng - thường xoá được
+s @@ /Library/Caches(/|$)|/\.cache(/|$) @@ Cache ứng dụng - thường xoá được
 r @@ /Applications/[^/]+\.app$ @@ Ứng dụng - kéo vào Thùng rác (hoặc dùng uninstaller của app) nếu không dùng
 MORNINTOR_HINTS_EOF
 }
@@ -2542,25 +2575,38 @@ case "$USER_TMP" in
     /var/folders/*/*/T|/private/var/folders/*/*/T) [ -d "$USER_TMP" ] && [ "$(stat -f %u "$USER_TMP" 2>/dev/null)" = "$UID_NUM" ] || USER_TMP="" ;;
     *) USER_TMP="" ;;
 esac
+TMP_PHYS=""
+[ -z "$USER_TMP" ] || TMP_PHYS=$(cd -P -- "$USER_TMP" 2>/dev/null && pwd -P)
+[ -n "$TMP_PHYS" ] || USER_TMP=""
 
 clean_name() {
     case "$1" in
-        temp) echo 'Temp (file của bạn cũ hơn 3 ngày trong $TMPDIR và /tmp)' ;;
+        temp) echo 'Temp ($TMPDIR và /tmp: mục của bạn mà cả cây không được sửa từ 3 ngày)' ;;
         npm) echo 'Cache npm' ;;
         chrome-model) echo 'Model AI on-device của Chrome' ;;
         firefox-cache) echo 'Cache Firefox' ;;
         homebrew-cache) echo 'Cache tải về của Homebrew' ;;
         devcache) echo 'Cache công cụ test (Selenium, Puppeteer, Playwright, Cypress, node-gyp)' ;;
-        build-cache) echo 'Cache build (Gradle, Maven, NuGet, Cargo, CocoaPods, SwiftPM, Go, pip, Yarn)' ;;
+        build-cache) echo 'Cache build (Gradle, NuGet, Cargo, CocoaPods, SwiftPM, Go, pip, Yarn; không gồm Maven)' ;;
         xcode-cache) echo 'Cache Xcode (DerivedData, DeviceSupport, CoreSimulator/Caches)' ;;
         browser-cache) echo 'Cache Chrome/Edge/Brave (Cache, Code Cache, GPUCache)' ;;
-        user-caches) echo "File cũ trong ~/Library/Caches (không sửa từ $OLDER_THAN_DAYS ngày)" ;;
-        user-logs) echo "Log và báo cáo crash cũ trong ~/Library/Logs (không sửa từ $OLDER_THAN_DAYS ngày)" ;;
+        user-caches) echo "Cache ứng dụng cũ (~/Library/Caches: mục mà cả cây không được sửa từ $OLDER_THAN_DAYS ngày)" ;;
+        user-logs) echo "Log và báo cáo crash cũ (~/Library/Logs: file không sửa từ $OLDER_THAN_DAYS ngày)" ;;
         trash) echo 'Thùng rác (~/.Trash)' ;;
     esac
 }
 
-# số ngày cho mục chỉ xoá file cũ; rỗng = xoá hết nội dung thư mục
+# cách dọn: dir = xoá hết nội dung thư mục; entries = chỉ xoá mục con trực tiếp mà CẢ CÂY của nó không được sửa từ N ngày
+# (không bao giờ xoá lẻ file trong một cây đang dùng); files = chỉ xoá file không được sửa từ N ngày (log)
+clean_mode() {
+    case "$1" in
+        temp|user-caches) echo entries ;;
+        user-logs) echo files ;;
+        *) echo dir ;;
+    esac
+}
+
+# số ngày cho các mục entries/files; rỗng với mục dir
 clean_days() {
     case "$1" in
         temp) echo 3 ;;
@@ -2569,7 +2615,12 @@ clean_days() {
     esac
 }
 
-emit_dir() { [ -d "$1" ] && printf '%s\n' "$1"; return 0; }
+# đường dẫn có ký tự điều khiển (vd. xuống dòng) bị bỏ: danh sách đi theo từng dòng nên không an toàn
+emit_dir() {
+    case "$1" in *[[:cntrl:]]*) return 0 ;; esac
+    [ -d "$1" ] && printf '%s\n' "$1"
+    return 0
+}
 
 # thư mục gốc cần dọn của từng mục (mỗi dòng một đường dẫn, chỉ in thư mục có thật)
 clean_targets() {
@@ -2592,7 +2643,7 @@ clean_targets() {
                 emit_dir "$h/$n"
             done ;;
         build-cache)
-            for n in .gradle/caches .m2/repository .nuget/packages .cargo/registry/cache Library/Caches/CocoaPods Library/Caches/org.swift.swiftpm Library/Caches/go-build Library/Caches/pip Library/Caches/Yarn; do
+            for n in .gradle/caches .nuget/packages .cargo/registry/cache Library/Caches/CocoaPods Library/Caches/org.swift.swiftpm Library/Caches/go-build Library/Caches/pip Library/Caches/Yarn; do
                 emit_dir "$h/$n"
             done ;;
         xcode-cache)
@@ -2604,7 +2655,7 @@ clean_targets() {
             for d in "$h/Library/Application Support/Google/Chrome" "$h/Library/Application Support/Microsoft Edge" "$h/Library/Application Support/BraveSoftware/Brave-Browser"; do
                 [ -d "$d" ] || continue
                 find "$d" -maxdepth 3 -type d \( -name 'Code Cache' -o -name GPUCache -o -name ShaderCache -o -name GrShaderCache -o -name DawnCache \) -print0 2>/dev/null |
-                    while IFS= read -r -d '' p; do printf '%s\n' "$p"; done
+                    while IFS= read -r -d '' p; do emit_dir "$p"; done
             done ;;
         user-caches) emit_dir "$h/Library/Caches" ;;
         user-logs) emit_dir "$h/Library/Logs" ;;
@@ -2612,38 +2663,79 @@ clean_targets() {
     esac
 }
 
-# chốt chặn: chỉ dọn thư mục thật (không phải symlink) nằm HẸP bên trong ~ , $TMPDIR của người dùng hoặc /private/tmp
+# chốt chặn: chỉ dọn thư mục thật nằm HẸP bên trong ~ , $TMPDIR của người dùng hoặc /private/tmp.
+# Đường dẫn vật lý (đã giải symlink ở MỌI cấp) phải khớp đúng đường dẫn dự kiến, nên symlink ở bất kỳ cấp nào đều bị từ chối.
+# Thành công thì đặt SAFE_PATH = đường dẫn vật lý; mọi thao tác xoá dùng SAFE_PATH.
 safe_target() {
-    local p="$1"
+    local p="$1" ph rest
+    SAFE_PATH=""
     [ -n "$p" ] || return 1
     case "$p" in *[[:cntrl:]]*) return 1 ;; esac
     case "$p" in /*) ;; *) return 1 ;; esac
     [ -d "$p" ] && [ ! -L "$p" ] || return 1
-    [ "$p" != "$HOME" ] && [ "$p" != "/" ] || return 1
+    ph=$(cd -P -- "$p" 2>/dev/null && pwd -P) || return 1
     case "$p" in
-        "$HOME"/?*) return 0 ;;
-        /private/tmp) return 0 ;;
+        "$HOME"/?*)
+            rest=${p#"$HOME"}
+            [ "$ph" = "$HOME_PHYS$rest" ] || return 1 ;;
+        /private/tmp)
+            [ "$ph" = "/private/tmp" ] || return 1 ;;
+        *)
+            if [ -n "$USER_TMP" ] && [ "$p" = "$USER_TMP" ] && [ "$ph" = "$TMP_PHYS" ]; then :; else return 1; fi ;;
     esac
-    if [ -n "$USER_TMP" ] && [ "$p" = "$USER_TMP" ]; then return 0; fi
-    return 1
+    case "$ph" in *[[:cntrl:]]*) return 1 ;; esac
+    SAFE_PATH="$ph"
+    return 0
+}
+
+# các mục con trực tiếp của thư mục $1 mà TOÀN BỘ cây của chúng thuộc về bạn và không file nào được sửa trong $2 ngày qua
+# (xuất dạng NUL). Mục nằm trên ổ khác (mount point) và dấu vết RAT axios (để lại làm bằng chứng) bị bỏ qua.
+old_entries() {
+    local t="$1" mins=$(( $2 * 1440 )) dev e name
+    dev=$(stat -f %d "$t" 2>/dev/null) || return 0
+    find "$t" -mindepth 1 -maxdepth 1 -user "$UID_NUM" -mmin +"$mins" -print0 2>/dev/null |
+        while IFS= read -r -d '' e; do
+            [ "$(stat -f %d "$e" 2>/dev/null)" = "$dev" ] || continue
+            name=${e##*/}
+            case "$name" in
+                6202033*|.[A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9].scpt) continue ;;
+            esac
+            if [ -d "$e" ] && [ ! -L "$e" ]; then
+                [ -z "$(find "$e" -xdev \( -mmin -"$mins" -o ! -user "$UID_NUM" \) -print -quit 2>/dev/null)" ] || continue
+            fi
+            printf '%s\0' "$e"
+        done
+}
+
+# "KB số_file" của các mục entries / files
+entries_stats() {
+    local e
+    old_entries "$1" "$2" | while IFS= read -r -d '' e; do
+        find "$e" -xdev -type f -exec stat -f '%b' {} + 2>/dev/null
+    done | awk '{ s += $1; n++ } END { printf "%d %d", s / 2, n }'
+}
+files_stats() {
+    find "$1" -xdev -type f -user "$UID_NUM" -mmin +$(( $2 * 1440 )) -exec stat -f '%b' {} + 2>/dev/null |
+        awk '{ s += $1; n++ } END { printf "%d %d", s / 2, n }'
 }
 
 # đo một mục: đặt R_KB, R_FILES, R_FOUND (số thư mục hợp lệ), R_DENIED (số thư mục không đọc được)
 measure_item() {
-    local key="$1" days t out k f
+    local key="$1" days mode t out k f
     days=$(clean_days "$key")
+    mode=$(clean_mode "$key")
     R_KB=0; R_FILES=0; R_FOUND=0; R_DENIED=0
     while IFS= read -r t; do
         safe_target "$t" || continue
+        t=$SAFE_PATH
         R_FOUND=$((R_FOUND + 1))
         if ! ls -A "$t" >/dev/null 2>&1; then R_DENIED=$((R_DENIED + 1)); continue; fi
-        if [ -n "$days" ]; then
-            out=$(find "$t" -type f -user "$UID_NUM" -mtime +"$days" -exec stat -f '%b' {} + 2>/dev/null | awk '{ s += $1; n++ } END { printf "%d %d", s / 2, n }')
-            k=${out% *}; f=${out#* }
-        else
-            k=$(du -sk -- "$t" 2>/dev/null | awk '{ printf "%d", $1 }')
-            f=$(find "$t" -type f 2>/dev/null | wc -l | tr -d ' ')
-        fi
+        case "$mode" in
+            entries) out=$(entries_stats "$t" "$days") ;;
+            files) out=$(files_stats "$t" "$days") ;;
+            *) out="$(du -skx -- "$t" 2>/dev/null | awk '{ printf "%d", $1 }') $(find "$t" -xdev -type f 2>/dev/null | wc -l | tr -d ' ')" ;;
+        esac
+        k=${out% *}; f=${out#* }
         is_uint "$k" || k=0
         is_uint "$f" || f=0
         R_KB=$((R_KB + k))
@@ -2652,23 +2744,26 @@ measure_item() {
 }
 
 apply_item() {
-    local key="$1" days t
+    local key="$1" days mode t e
     days=$(clean_days "$key")
+    mode=$(clean_mode "$key")
     while IFS= read -r t; do
         safe_target "$t" || continue
-        if [ -n "$days" ]; then
-            find "$t" -type f -user "$UID_NUM" -mtime +"$days" -delete 2>/dev/null
-            find "$t" -mindepth 1 -type d -empty -user "$UID_NUM" -mtime +"$days" -delete 2>/dev/null
-        else
-            find "$t" -mindepth 1 -delete 2>/dev/null
-        fi
+        t=$SAFE_PATH
+        case "$mode" in
+            entries) old_entries "$t" "$days" | while IFS= read -r -d '' e; do find "$e" -xdev -delete 2>/dev/null; done ;;
+            files) find "$t" -xdev -type f -user "$UID_NUM" -mmin +$(( days * 1440 )) -delete 2>/dev/null ;;
+            *) find "$t" -xdev -mindepth 1 -delete 2>/dev/null ;;
+        esac
     done < <(clean_targets "$key")
     return 0
 }
 
+# đặt CLEAN_KEYS (theo thứ tự danh mục). Gọi trong shell chính (không dùng $(...)) để die dừng được cả script.
 resolve_clean_keys() {
     local sel k out=""
-    if [ -z "$CLEAN_ITEMS" ]; then echo "$CLEAN_DEFAULT"; return; fi
+    CLEAN_KEYS=""
+    if [ -z "$CLEAN_ITEMS" ]; then CLEAN_KEYS="$CLEAN_DEFAULT"; return 0; fi
     sel=" "
     for k in $(printf '%s' "$CLEAN_ITEMS" | tr ',' ' '); do
         case "$k" in
@@ -2683,7 +2778,7 @@ resolve_clean_keys() {
     for k in $CLEAN_ALL; do
         case "$sel" in *" $k "*) out="$out $k" ;; esac
     done
-    echo "$out"
+    CLEAN_KEYS="$out"
 }
 
 clean_status_plan() {
@@ -2695,7 +2790,7 @@ clean_status_plan() {
 
 run_clean() {
     local keys key name before_kb files after_kb freed status sum=0 ans free_before free_after dk
-    keys=$(resolve_clean_keys)
+    keys=$CLEAN_KEYS
     dk=$(disk_kb "$DISK_PATH"); free_before=${dk#* }
     is_uint "$free_before" || free_before=0
     : >"$WORK/clean.tsv"
@@ -2822,8 +2917,11 @@ open_files() {
 
 # ---------------------------------------------------------------- main
 RUN_DATE=$(date '+%Y-%m-%d')
-RUN_STAMP=$(date '+%Y-%m-%d_%H%M')
+RUN_STAMP=$(date '+%Y-%m-%d_%H%M%S')
 RUN_TITLE_TIME=$(date '+%Y-%m-%d %H:%M')
+
+# tên mục dọn sai thì dừng ngay, trước mọi thao tác
+if [ "$CLEAN" -eq 1 ]; then resolve_clean_keys; fi
 
 if [ "$NO_SCAN" -eq 0 ]; then check_ioc; fi
 
