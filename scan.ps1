@@ -60,6 +60,9 @@
 .PARAMETER UploadUrl
   Địa chỉ công cụ S3 Upload (POST <địa chỉ>/api/upload). Mặc định: https://s3-upload-tool.box.gravity.codes
 
+.PARAMETER NoOtherDrives
+  Không quét thêm các ổ cố định khác (D:, E:, ...) để tìm axios. Mặc định có quét; phần này chỉ tìm package, không tính vào báo cáo dung lượng.
+
 .PARAMETER ShowMinMB
   Chỉ hiển thị thay đổi từ mức này trở lên (MB).
 
@@ -87,6 +90,7 @@ param(
     [switch]$NoScan,
     [switch]$Upload,
     [string]$UploadUrl = 'https://s3-upload-tool.box.gravity.codes',
+    [switch]$NoOtherDrives,
     [double]$ShowMinMB = 50,
     [double]$KeepMinMB = 1,
     [double]$FileMinMB = 20,
@@ -106,6 +110,13 @@ $RetentionDays = 90
 $WarnFreeGb = 30         # cảnh báo nếu ổ trống dưới mức này
 $WarnDropGb = 5          # cảnh báo nếu giảm hơn mức này so với lần trước
 $HomeDir = [Environment]::GetFolderPath('UserProfile')
+
+# axios bị cài mã độc ngày 2026-03-31 (đã bị npm gỡ): 1.14.1 và 0.30.4, kéo theo plain-crypto-js@4.2.1 (RAT).
+$AxiosBad = @('1.14.1', '0.30.4')
+# bản mới nhất mỗi nhánh tại 2026-12-02 (đích khi nâng); cập nhật khi có bản mới
+$AxiosLatest = @{ '1' = '1.22.0'; '0' = '0.36.0' }
+# bản thấp nhất đã vá các advisory công bố đến 2026-11-28; thấp hơn mức này thì tính là "cần nâng"
+$AxiosMinSafe = @{ '1' = '1.21.0'; '0' = '0.35.0' }
 
 # (regex, giải thích / gợi ý, mức) - khớp mẫu đầu tiên, nên mẫu cụ thể đặt trước mẫu chung.
 # Mức: s = xoá được (tự tạo lại), r = cân nhắc (cần người quyết định), k = hệ thống, không nên xoá tay.
@@ -229,6 +240,8 @@ namespace Mornintor
         public readonly ConcurrentBag<BigFile> BigFiles = new ConcurrentBag<BigFile>();
         public readonly Dictionary<string, long[]> Exts = new Dictionary<string, long[]>(StringComparer.OrdinalIgnoreCase);   // đuôi -> { byte, số file }; đọc sau khi Done
         public readonly ConcurrentBag<string> Denied = new ConcurrentBag<string>();
+        // package tìm thấy trong node_modules: { loại ("axios" hoặc "plain-crypto-js"), thư mục, phiên bản }
+        public readonly ConcurrentBag<string[]> Packages = new ConcurrentBag<string[]>();
         public long DirCount;
         public long FileCount;
         public volatile string Current = "";
@@ -365,6 +378,38 @@ namespace Mornintor
             v[1]++;
         }
 
+        // đọc "version" cấp cao nhất của package.json: khoá "version" đầu tiên có giá trị chuỗi
+        static string ReadVersion(string file)
+        {
+            try
+            {
+                string text = File.ReadAllText(file);
+                int start = 0;
+                while (true)
+                {
+                    int i = text.IndexOf("\"version\"", start, StringComparison.Ordinal);
+                    if (i < 0) return "";
+                    int j = i + 9;
+                    while (j < text.Length && char.IsWhiteSpace(text[j])) j++;
+                    if (j < text.Length && text[j] == ':')
+                    {
+                        j++;
+                        while (j < text.Length && char.IsWhiteSpace(text[j])) j++;
+                        if (j < text.Length && text[j] == '"')
+                        {
+                            int k = text.IndexOf('"', j + 1);
+                            if (k > j) return text.Substring(j + 1, k - j - 1);
+                        }
+                    }
+                    start = i + 9;
+                }
+            }
+            catch (Exception)
+            {
+                return "";
+            }
+        }
+
         static void Merge(ref Stat to, Stat from)
         {
             to.Bytes += from.Bytes;
@@ -393,6 +438,8 @@ namespace Mornintor
                         if ((a & CloudOnly) != 0) continue;
                         if ((a & FileAttributes.ReparsePoint) != 0 && IsLink(e.FullName)) continue;
                         subs.Add(e.FullName);
+                        if (string.Equals(e.Name, "plain-crypto-js", StringComparison.OrdinalIgnoreCase) && dir.EndsWith("\\node_modules", StringComparison.OrdinalIgnoreCase))
+                            Packages.Add(new string[] { "plain-crypto-js", Key(e.FullName), "" });
                     }
                     else if ((a & CloudOnly) == 0)
                     {
@@ -405,6 +452,8 @@ namespace Mornintor
                         if (mt > st.Newest) st.Newest = mt;
                         if (exts == null) exts = extLocal.Value;
                         AddExt(exts, e.Name, len);
+                        if (len < 1048576 && string.Equals(e.Name, "package.json", StringComparison.OrdinalIgnoreCase) && dir.EndsWith("\\node_modules\\axios", StringComparison.OrdinalIgnoreCase))
+                            Packages.Add(new string[] { "axios", Key(dir), ReadVersion(e.FullName) });
                         if (len >= bigFileMinBytes && Interlocked.Increment(ref bigCount) <= MaxBigFiles)
                         {
                             BigFile bf = new BigFile();
@@ -809,6 +858,11 @@ td.p{word-break:break-all}
 .bar3{display:inline-block;width:80px;height:6px;background:var(--line);border-radius:3px;vertical-align:middle;overflow:hidden}
 .bar3 i{display:block;height:100%;background:var(--bar)}
 .more{color:var(--muted);padding:6px 8px}
+.alert{background:#fee2e2;color:#991b1b;border:1px solid #fca5a5;border-radius:8px;padding:10px 14px;margin:8px 0}
+.alert ul{margin:6px 0 0;padding-left:20px}
+.alert code{color:inherit}
+.okbox{background:#dcfce7;color:#166534;border:1px solid #86efac;border-radius:8px;padding:10px 14px;margin:8px 0;font-size:13px}
+@media (prefers-color-scheme:dark){.alert{background:#450a0a;color:#fecaca;border-color:#7f1d1d}.okbox{background:#052e16;color:#bbf7d0;border-color:#14532d}}
 @media (max-width:1100px){.split{flex-direction:column}#detail{width:auto;max-height:42%}}
 @media (max-width:760px){.row,.nodelta .row{grid-template-columns:minmax(120px,1fr) 78px 92px}.nodelta .row{grid-template-columns:minmax(120px,1fr) 78px}.c-bar,.c-f,.c-m{display:none}}
 </style>
@@ -867,6 +921,7 @@ td.p{word-break:break-all}
 <section id="tab-files" class="tab" hidden></section>
 <section id="tab-types" class="tab" hidden></section>
 <section id="tab-clean" class="tab" hidden></section>
+<section id="tab-axios" class="tab" hidden></section>
 </div>
 
 <script id="data" type="application/json">__DATA__</script>
@@ -924,6 +979,27 @@ var old = D.old;
 var showKb = D.opts.showMinKb;
 var keepKb = D.opts.keepMinKb;
 var fileKb = D.opts.fileMinKb;
+
+// ------------------------------------------------------------ axios: kiểm kê phiên bản + dấu vết bản bị cài mã độc
+var AX = D.axios || { items: [], ioc: [], drives: [], bad: [], latest: {}, minSafe: {} };
+function verKey(v) { var m = /^(\d+)\.(\d+)\.(\d+)/.exec(v || ''); return m ? [+m[1], +m[2], +m[3]] : null; }
+function verCmp(x, y) { for (var i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] < y[i] ? -1 : 1; return 0; }
+function axStatus(kind, ver) {
+  if (kind === 'plain-crypto-js' || AX.bad.indexOf(ver) >= 0) return 'bad';
+  var v = verKey(ver);
+  if (!v) return 'unk';
+  var min = verKey((AX.minSafe || {})[v[0] === 0 ? '0' : '1']);
+  return min && verCmp(v, min) < 0 ? 'old' : 'ok';
+}
+var axRows = AX.items.map(function (r) {
+  var p = r[1], low = p.toLowerCase(), i = low.indexOf('/node_modules/');
+  var rest = i >= 0 ? p.slice(i + 14) : '';
+  var restLow = rest.toLowerCase(), nested = restLow.indexOf('/node_modules/') >= 0;
+  return { kind: r[0], path: p, lc: low, ver: r[2], proj: i >= 0 ? p.slice(0, i) : p, nested: nested,
+    host: nested ? rest.slice(0, restLow.lastIndexOf('/node_modules/')) : '', st: axStatus(r[0], r[2]) };
+});
+var axBadCount = axRows.filter(function (r) { return r.st === 'bad'; }).length;
+var axAlert = axBadCount > 0 || AX.ioc.length > 0;
 
 // ------------------------------------------------------------ mô hình dữ liệu
 var nodes = new Map(), all = [], fileNodes = [], tops = [];
@@ -1056,7 +1132,7 @@ function highlight(text, toks) {
 // ------------------------------------------------------------ trạng thái
 var Q = parseQuery('');
 var S = { tab: 'tree', minKb: 0, sort: 'size', dir: -1, changed: false, compact: true, showFiles: true,
-  expanded: new Set(), collapsed: new Set(), sel: null, fsort: 'size', fdir: -1, fcap: 300 };
+  expanded: new Set(), collapsed: new Set(), sel: null, fsort: 'size', fdir: -1, fcap: 300, acap: 300 };
 var rows = [], rowIdx = new Map(), visCount = 0;
 var ROW = 28;
 
@@ -1348,6 +1424,7 @@ function renderOverview() {
   s += '</div>';
   if (D.freeKb < D.opts.warnFreeKb) s += '<div class="warn">Ổ đĩa chỉ còn ' + esc(fmtKb(D.freeKb)) + ' trống.</div>';
   if (old && (old.freeKb - D.freeKb) > D.opts.warnDropKb) s += '<div class="warn">Mất ' + esc(fmtKb(old.freeKb - D.freeKb)) + ' dung lượng trống kể từ ' + esc(old.date) + '.</div>';
+  if (axAlert) s += '<div class="alert"><b>CÓ DẤU HIỆU axios bị cài mã độc.</b> <button data-tab="axios">Xem tab axios</button></div>';
   if (D.cleanHtml) s += '<div id="cleanbox">' + D.cleanHtml + '</div>';
 
   s += '<h2>Phân bổ ổ đĩa</h2>' + renderComposition();
@@ -1510,10 +1587,78 @@ function renderClean() {
   $('tab-clean').innerHTML = s;
 }
 
+// ------------------------------------------------------------ tab: axios
+var AXORD = { bad: 0, old: 1, unk: 2, ok: 3 };
+var AXLBL = { bad: 'BỊ CÀI MÃ ĐỘC', old: 'cần nâng', unk: 'không rõ', ok: 'đã vá' };
+var AXCLS = { bad: 't-new', old: 'lv-r', unk: 'lv-k', ok: 'lv-s' };
+function axMinText() { var m = AX.minSafe || {}; return (m['1'] || '?') + ' (nhánh 1.x) / ' + (m['0'] || '?') + ' (nhánh 0.x)'; }
+function axLatestText() { return 'axios ' + (AX.latest['1'] || '?') + ' (nhánh 1.x) hoặc ' + (AX.latest['0'] || '?') + ' (nhánh 0.x)'; }
+function axBanner() {
+  if (axAlert) {
+    var s = '<div class="alert"><b>CÓ DẤU HIỆU axios bị cài mã độc.</b> Xử lý như máy đã bị xâm nhập: cô lập máy khỏi mạng, xoá <code>node_modules\\plain-crypto-js</code>, gỡ <code>%PROGRAMDATA%\\wt.exe</code> và <code>system.bat</code>, xoá khoá Run <code>MicrosoftUpdate</code>, đổi toàn bộ token/mật khẩu từng dùng trên máy, rồi cài lại axios sạch (' + esc(axLatestText()) + ').<ul>';
+    axRows.filter(function (r) { return r.st === 'bad'; }).slice(0, 20).forEach(function (r) {
+      s += '<li>' + esc(win(r.path)) + (r.ver ? ' (axios ' + esc(r.ver) + ')' : ' (package độc plain-crypto-js)') + '</li>';
+    });
+    AX.ioc.forEach(function (i) { s += '<li>' + esc(i) + '</li>'; });
+    return s + '</ul></div>';
+  }
+  return '<div class="okbox">Không thấy axios bản bị cài mã độc (' + AX.bad.map(esc).join(', ') + '), không thấy thư mục <code>plain-crypto-js</code> và không thấy dấu vết RAT trên máy này. Đây là kiểm tra tại thời điểm quét: mã độc tự xoá một phần dấu vết nên kết quả không chứng minh máy chưa từng cài. Hai bản độc chỉ tồn tại khoảng 3 giờ ngày 31/03/2026.</div>';
+}
+function renderAxios() {
+  var el = $('tab-axios');
+  var all_ = axRows.filter(function (r) { return r.kind === 'axios'; });
+  var s = '<h2>axios</h2>' + axBanner();
+  if (!all_.length && !axBadCount) {
+    el.innerHTML = s + '<p class="mut">Không thấy axios nào trong các vùng quét' + (AX.drives.length ? ' (gồm ổ ' + esc(AX.drives.join(', ')) + ')' : '') + '.</p>';
+    return;
+  }
+  var projs = {}, old_ = 0, zero = 0, byVer = {};
+  all_.forEach(function (r) {
+    projs[r.proj.toLowerCase()] = 1;
+    if (r.st === 'old') old_++;
+    var v = verKey(r.ver); if (v && v[0] === 0) zero++;
+    byVer[r.ver] = (byVer[r.ver] || 0) + 1;
+  });
+  s += '<div class="cards">' +
+    '<div class="card"><div class="k">Bản axios tìm thấy</div><div class="v">' + fmtN(all_.length) + '</div><div class="s">ở ' + fmtN(Object.keys(projs).length) + ' vị trí project</div></div>' +
+    '<div class="card"><div class="k">Cần nâng</div><div class="v">' + fmtN(old_) + '</div><div class="s">thấp hơn ' + esc(axMinText()) + ' (mức đã vá các lỗi công bố đến 28/11/2026)</div></div>' +
+    '<div class="card"><div class="k">Nhánh 0.x</div><div class="v">' + fmtN(zero) + '</div><div class="s">nâng lên 1.x là bản major, có thay đổi phá vỡ</div></div>' +
+    '<div class="card"><div class="k">Bản bị cài mã độc</div><div class="v">' + fmtN(axBadCount) + '</div><div class="s">1.14.1 / 0.30.4 / plain-crypto-js</div></div></div>';
+  s += '<p class="mut">Vùng tìm: ' + D.roots.filter(function (r) { return !/\.sys$/i.test(r); }).map(function (r) { return '<code>' + esc(win(r)) + '</code>'; }).join(' ') + (AX.drives.length ? ' và cả các ổ <code>' + esc(AX.drives.join(' ')) + '</code>' : '') + '</p>';
+
+  var vers = Object.keys(byVer).sort(function (x, y) { var a = verKey(x), b = verKey(y); return a && b ? verCmp(a, b) : 0; });
+  s += '<h2>Theo phiên bản</h2><table><thead><tr><th>Phiên bản</th><th class="n">Số bản</th><th>Trạng thái</th></tr></thead><tbody>';
+  vers.forEach(function (v) { var st = axStatus('axios', v); s += '<tr><td><code>' + esc(v || '?') + '</code></td><td class="n">' + fmtN(byVer[v]) + '</td><td><span class="tag ' + AXCLS[st] + '">' + AXLBL[st] + '</span></td></tr>'; });
+  s += '</tbody></table>';
+
+  var list = axRows.filter(function (r) {
+    for (var i = 0; i < Q.text.length; i++) if (r.lc.indexOf(Q.text[i]) < 0) return false;
+    return !Q.nameTok || r.lc.indexOf(Q.nameTok) >= 0;
+  }).sort(function (x, y) {
+    if (AXORD[x.st] !== AXORD[y.st]) return AXORD[x.st] - AXORD[y.st];
+    var a = verKey(x.ver), b = verKey(y.ver);
+    if (a && b && verCmp(a, b)) return verCmp(a, b);
+    return x.lc < y.lc ? -1 : 1;
+  });
+  s += '<h2>Từng bản (' + fmtN(list.length) + (Q.active ? ', theo bộ lọc' : '') + ')</h2><p><button data-axcsv="1">Sao chép CSV (phiên bản, trạng thái, đường dẫn)</button></p>';
+  s += '<table><thead><tr><th>Trạng thái</th><th>Phiên bản</th><th>Vị trí (project)</th></tr></thead><tbody>';
+  list.slice(0, S.acap).forEach(function (r) {
+    s += '<tr><td><span class="tag ' + AXCLS[r.st] + '">' + AXLBL[r.st] + '</span></td><td><code>' + esc(r.ver || (r.kind === 'axios' ? '?' : 'plain-crypto-js')) + '</code></td><td class="p">' + esc(win(r.proj)) +
+      (r.kind !== 'axios' ? ' <span class="hint">(thư mục package độc)</span>' : r.nested ? ' <span class="hint">lồng trong ' + esc(win(r.host)) + ' (cần overrides hoặc nâng package cha)</span>' : '') + '</td></tr>';
+  });
+  s += '</tbody></table>';
+  if (list.length > S.acap) s += '<div class="more">Còn ' + fmtN(list.length - S.acap) + ' dòng nữa. <button data-axmore="1">Hiện thêm 500</button></div>';
+  s += '<h2>Cách xử lý</h2><ul>' +
+    '<li>Nâng lên bản mới nhất trong repo rồi commit, đừng sửa tay từng máy: <code>npm install axios@' + esc(AX.latest['1'] || 'latest') + ' --save-exact</code> (nhánh 0.x: <code>axios@' + esc(AX.latest['0'] || 'latest') + '</code>). Cùng một repo thường được clone trên nhiều máy.</li>' +
+    '<li>Bản lồng trong package khác: thêm <code>"overrides": { "axios": "' + esc(AX.latest['1'] || '') + '" }</code> vào package.json của project, hoặc nâng package cha.</li>' +
+    '<li>Phòng lần sau: pin chính xác phiên bản (không dùng <code>^</code>), cài bằng <code>npm ci --ignore-scripts</code> và giữ lockfile trong git.</li></ul>';
+  el.innerHTML = s;
+}
+
 // ------------------------------------------------------------ tab, tìm kiếm, sự kiện
 var TABS = [['overview', 'Tổng quan', renderOverview], ['tree', 'Cây thư mục', renderTree]];
 if (old) TABS.push(['changes', 'Thay đổi', renderChanges]);
-TABS.push(['files', 'File lớn', renderFiles], ['types', 'Loại file', renderTypes], ['clean', 'Gợi ý dọn', renderClean]);
+TABS.push(['files', 'File lớn', renderFiles], ['types', 'Loại file', renderTypes], ['clean', 'Gợi ý dọn', renderClean], ['axios', 'axios' + (axAlert ? ' \u26A0' : ''), renderAxios]);
 
 function renderTabs() {
   $('tabs').innerHTML = TABS.map(function (t) {
@@ -1645,7 +1790,7 @@ function init() {
   });
 
   document.addEventListener('click', function (e) {
-    var t = e.target.closest('[data-go],[data-cp],[data-rm],[data-grp],[data-tab],[data-q],[data-fsort],[data-fmore],[data-chg]');
+    var t = e.target.closest('[data-go],[data-cp],[data-rm],[data-grp],[data-tab],[data-q],[data-fsort],[data-fmore],[data-chg],[data-axcsv],[data-axmore]');
     if (!t) return;
     if (t.hasAttribute('data-go')) {
       reveal(nodes.get(t.getAttribute('data-go')));
@@ -1667,6 +1812,10 @@ function init() {
       var k = t.getAttribute('data-fsort');
       if (S.fsort === k) S.fdir = -S.fdir; else { S.fsort = k; S.fdir = k === 'name' ? 1 : -1; }
       renderFiles();
+    } else if (t.hasAttribute('data-axcsv')) {
+      copy(axRows.map(function (r) { return [r.ver, AXLBL[r.st], win(r.path)].join(','); }).join('\r\n'), t);
+    } else if (t.hasAttribute('data-axmore')) {
+      S.acap += 500; renderAxios();
     } else if (t.hasAttribute('data-fmore')) {
       S.fcap += 500; renderFiles();
     } else if (t.hasAttribute('data-chg')) {
@@ -1674,7 +1823,7 @@ function init() {
     }
   });
   renderTabs();
-  var start = D.cleanHtml ? 'overview' : 'tree';
+  var start = (D.cleanHtml || axAlert) ? 'overview' : 'tree';
   showTab(start);
   if (start === 'tree') { var first = rows.length ? rows[0].n : null; if (first) select(first); }
 }
@@ -1755,6 +1904,11 @@ function Build-Report($new, $old, $cr) {
     }
     $J.Add('"dirs":[' + ($dirRows -join ',') + ']')
     $J.Add('"files":[' + ($fileRows -join ',') + ']')
+    $pkRows = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($pk in $new.Packages) {
+        $pkRows.Add('[' + (ConvertTo-JsStr $pk[0]) + ',' + (ConvertTo-JsPath $pk[1]) + ',' + (ConvertTo-JsStr $pk[2]) + ']')
+    }
+    $J.Add('"axios":{"items":[' + ($pkRows -join ',') + '],"ioc":[' + ((@($new.AxiosIoc) | ForEach-Object { ConvertTo-JsStr $_ }) -join ',') + '],"drives":[' + ((@($new.PkgDrives) | ForEach-Object { ConvertTo-JsStr $_ }) -join ',') + '],"bad":[' + ((@($AxiosBad) | ForEach-Object { ConvertTo-JsStr $_ }) -join ',') + '],"latest":{"1":' + (ConvertTo-JsStr $AxiosLatest['1']) + ',"0":' + (ConvertTo-JsStr $AxiosLatest['0']) + '},"minSafe":{"1":' + (ConvertTo-JsStr $AxiosMinSafe['1']) + ',"0":' + (ConvertTo-JsStr $AxiosMinSafe['0']) + '}}')
     $J.Add('"ext":[' + ($extRows -join ',') + ']')
     $J.Add('"hints":[' + ($hintRows -join ',') + ']')
     if ($cr) {
@@ -1973,6 +2127,42 @@ function Build-CleanOnlyHtml($cr, $runDate) {
     $B.Add('<h1>' + (Get-Html $title) + '</h1>')
     Add-CleanHtml $B $cr
     return (Get-HtmlDoc $title $B)
+}
+
+# ---------------------------------------------------------------- axios: chờ quét + kiểm tra dấu vết RAT (chỉ đọc)
+function Wait-Scan($scan, [string]$activity) {
+    try {
+        while (-not $scan.Done) {
+            Write-Progress -Activity $activity -Status ('{0:N0} thư mục, {1:N0} file' -f $scan.DirCount, $scan.FileCount) -CurrentOperation $scan.Current
+            Start-Sleep -Milliseconds 300
+        }
+    } finally {
+        $scan.Cancel = $true
+        Write-Progress -Activity $activity -Completed
+    }
+}
+
+# Dấu vết RAT của bản axios độc (theo Datadog Security Labs). Không thấy chưa chứng minh máy sạch: mã độc tự xoá một phần dấu vết.
+function Test-AxiosIoc {
+    $found = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($f in @("$env:ProgramData\wt.exe", "$env:ProgramData\system.bat")) {
+        if ($f -and [IO.File]::Exists($f)) { $found.Add('File: ' + $f) }
+    }
+    foreach ($d in @($env:TEMP, "$env:SystemRoot\Temp")) {
+        if ($d -and [IO.Directory]::Exists($d)) {
+            foreach ($t in @(Get-ChildItem -LiteralPath $d -Filter '6202033*' -Force -ErrorAction SilentlyContinue)) { $found.Add('File: ' + $t.FullName) }
+        }
+    }
+    try {
+        foreach ($hive in @(Get-ChildItem -Path 'Registry::HKEY_USERS' -ErrorAction SilentlyContinue)) {
+            $v = (Get-ItemProperty -Path ($hive.PSPath + '\Software\Microsoft\Windows\CurrentVersion\Run') -Name 'MicrosoftUpdate' -ErrorAction SilentlyContinue).MicrosoftUpdate
+            if ($v) { $found.Add('Registry: ' + $hive.Name + '\Software\Microsoft\Windows\CurrentVersion\Run\MicrosoftUpdate = ' + $v) }
+        }
+    } catch { }
+    try {
+        foreach ($c in @(Get-DnsClientCache -ErrorAction SilentlyContinue | Where-Object { $_.Entry -like '*sfrclak*' })) { $found.Add('DNS cache: ' + $c.Entry) }
+    } catch { }
+    return @($found)
 }
 
 # ---------------------------------------------------------------- upload report + trang QR (-Upload)
@@ -2404,16 +2594,40 @@ if (-not $NoScan) {
     $rootArr = [string[]]$roots
     $scan = $ScanType::new($rootArr, [long]($KeepMinKb * 1024), [long]($FileMinKb * 1024), $Workers)
     $scan.Start()
-    try {
-        while (-not $scan.Done) {
-            Write-Progress -Activity 'Mornintor - đang quét' -Status ('{0:N0} thư mục, {1:N0} file' -f $scan.DirCount, $scan.FileCount) -CurrentOperation $scan.Current
-            Start-Sleep -Milliseconds 300
-        }
-    } finally {
-        $scan.Cancel = $true
-        Write-Progress -Activity 'Mornintor - đang quét' -Completed
-    }
+    Wait-Scan $scan 'Mornintor - đang quét'
     if ($scan.Error) { throw ('Quét lỗi: ' + $scan.Error) }
+    $scanSeconds = [int][math]::Round(((Get-Date) - $started).TotalSeconds)
+
+    # axios: gom từ lần quét chính, rồi quét thêm các ổ cố định khác (chỉ để tìm package, không tính vào báo cáo dung lượng)
+    $allPkgs = New-Object 'System.Collections.Generic.List[object]'
+    $seenPkg = @{}
+    foreach ($pk in $scan.Packages) {
+        $pkgKey = $pk[0] + '|' + $pk[1]
+        if (-not $seenPkg.ContainsKey($pkgKey)) { $seenPkg[$pkgKey] = 1; $allPkgs.Add($pk) }
+    }
+    $pkgDrives = @()
+    if (-not $Path -and -not $NoOtherDrives) {
+        $others = @()
+        foreach ($drv in [IO.DriveInfo]::GetDrives()) {
+            if ($drv.DriveType -eq [IO.DriveType]::Fixed -and $drv.IsReady -and ($drv.Name -ne ($sysDrive + '\'))) { $others += $drv.Name }
+        }
+        if ($others.Count -gt 0) {
+            Write-Host ('Mornintor: quét thêm ổ ' + ($others -join ', ') + ' để tìm axios (không tính vào báo cáo dung lượng; bỏ bằng -NoOtherDrives)')
+            $scan2 = $ScanType::new([string[]]$others, [long]::MaxValue, [long]::MaxValue, $Workers)
+            $scan2.Start()
+            Wait-Scan $scan2 'Mornintor - tìm axios ở ổ khác'
+            if ($scan2.Error) {
+                Write-Warning ('Quét ổ khác lỗi: ' + $scan2.Error)
+            } else {
+                foreach ($pk in $scan2.Packages) {
+                    $pkgKey = $pk[0] + '|' + $pk[1]
+                    if (-not $seenPkg.ContainsKey($pkgKey)) { $seenPkg[$pkgKey] = 1; $allPkgs.Add($pk) }
+                }
+                $pkgDrives = $others
+            }
+        }
+    }
+    $axiosIoc = @(Test-AxiosIoc)
 
     # kết quả của bộ quét -> bảng KB (thư mục: KB, số file, mtime; file lớn: KB, mtime)
     $dirs = @{}
@@ -2454,7 +2668,7 @@ if (-not $NoScan) {
         Date      = $started.ToString('yyyy-MM-dd', $inv)
         Time      = $started.ToString('s', $inv)
         Started   = $started
-        Seconds   = [int][math]::Round(((Get-Date) - $started).TotalSeconds)
+        Seconds   = $scanSeconds
         Drive     = $drive
         TotalKb   = $totalKb
         FreeKb    = $freeKb
@@ -2469,6 +2683,9 @@ if (-not $NoScan) {
         ScanFiles = $scan.FileCount
         KeepMinKb = $KeepMinKb
         FileMinKb = $fileMinEff
+        Packages  = $allPkgs
+        PkgDrives = [string[]]$pkgDrives
+        AxiosIoc  = [string[]]$axiosIoc
     }
 
     # snapshot để so sánh (đọc trước khi ghi đè snapshot của hôm nay)
@@ -2518,6 +2735,22 @@ if ($new -and -not $NoSave) {
 
 if ($new) {
     Write-Host ('Quét {0:N0} thư mục, {1:N0} file trong {2} giây' -f $new.ScanDirs, $new.ScanFiles, $new.Seconds)
+    $axN = 0
+    $axBad = 0
+    $axOld = 0
+    foreach ($pk in $new.Packages) {
+        if ($pk[0] -eq 'plain-crypto-js') { $axBad++; continue }
+        $axN++
+        if ($AxiosBad -contains $pk[2]) { $axBad++; continue }
+        try {
+            $vv = [version]($pk[2] -replace '[-+].*$', '')
+            $majorKey = '1'
+            if ($vv.Major -eq 0) { $majorKey = '0' }
+            if ($vv -lt [version]$AxiosMinSafe[$majorKey]) { $axOld++ }
+        } catch { }
+    }
+    Write-Host ('axios: {0} bản, cần nâng {1}, bị cài mã độc {2}, dấu vết RAT {3}' -f $axN, $axOld, $axBad, @($new.AxiosIoc).Count)
+    if ($axBad -gt 0 -or @($new.AxiosIoc).Count -gt 0) { Write-Warning 'CÓ DẤU HIỆU axios bị cài mã độc: xem tab axios trong report và xử lý như máy đã bị xâm nhập.' }
     Write-Host ('Trống {0} / {1} ({2})' -f (Format-Kb $new.FreeKb), (Format-Kb $new.TotalKb), $new.Drive)
     if ($old) {
         Write-Host ('So với {0}: trống {1}, đã dùng {2}' -f $old.Date, (Format-DeltaKb ($new.FreeKb - $old.FreeKb)), (Format-DeltaKb ($new.UsedKb - $old.UsedKb)))

@@ -37,6 +37,7 @@ Mở PowerShell bằng quyền Administrator (để đọc được nhiều thư
 | `-NoScan` | Chỉ dọn, bỏ qua bước quét ổ đĩa (cùng `-Clean`) | tắt |
 | `-Upload` | Sau khi quét xong, upload file report HTML lên công cụ S3 Upload rồi tạo trang QR của link (xem *Dữ liệu và quyền riêng tư*) | tắt |
 | `-UploadUrl` | Địa chỉ công cụ upload (`POST <địa chỉ>/api/upload`) | `https://s3-upload-tool.box.gravity.codes` |
+| `-NoOtherDrives` | Không quét thêm các ổ cố định khác (D:, E:, ...) để tìm axios | tắt (có quét) |
 | `-ShowMinMB` | Chỉ hiện thay đổi từ mức này trở lên | 50 |
 | `-KeepMinMB` | Chỉ lưu thư mục từ mức này trở lên vào snapshot và report. Nhỏ hơn thì chi tiết hơn, file lớn hơn | 1 |
 | `-FileMinMB` | Ghi lại từng file từ mức này trở lên (tối đa 3000 file lớn nhất) | 20 |
@@ -56,6 +57,7 @@ Một file tự chứa (CSS + JavaScript inline, không gọi gì ra ngoài, có
 | **File lớn** | Mọi file từ `-FileMinMB`: dung lượng, thư mục, ngày sửa, thay đổi; sắp xếp theo cột; nút chép đường dẫn |
 | **Loại file** | Dung lượng và số file theo đuôi (`.dll`, `.vhdx`, ...); bấm một đuôi để xem các file lớn đó |
 | **Gợi ý dọn** | Gom theo loại (cache, temp, node_modules, Docker, ...) với tổng dung lượng và nút chép lệnh `Remove-Item` từng mục hoặc cả nhóm. Lệnh chỉ được **sao chép**, không bao giờ tự chạy |
+| **axios** | Kiểm kê mọi `node_modules\axios` tìm thấy (phiên bản, project, bản lồng trong package khác), đánh dấu `cần nâng` / `đã vá` / **bị cài mã độc**, kèm kiểm tra dấu vết RAT. Có khung đỏ ở đầu tab Tổng quan nếu thấy dấu hiệu (xem *Kiểm tra axios*) |
 
 Chọn một dòng trong cây để mở **panel chi tiết** bên phải: đường dẫn bấm được từng cấp, % ổ đĩa/% thư mục cha, số file, ngày sửa, thành phần lớn nhất, file lớn bên trong, phần dung lượng còn lại không liệt kê riêng, và nút sao chép đường dẫn/lệnh xoá.
 
@@ -109,6 +111,16 @@ Các lớp bảo vệ:
 - Snapshot (`data\<ngày>.tsv`, 1 file/ngày, giữ 90 ngày) và report nằm trong `-StateDir`. Chạy lại cùng ngày thì ghi đè snapshot của ngày đó và so với ngày trước (muốn so với một ngày cụ thể: `-Vs 2026-12-08`). Snapshot định dạng cũ (chỉ có thư mục >= 10 MB) vẫn đọc được; phần không có dữ liệu để so sánh hiện `—` thay vì số bịa ra.
 - Máy tạm thời/ephemeral (vd. runner GitHub-hosted) mất `-StateDir` sau mỗi job nên luôn là "lần đầu". Trỏ `-StateDir` tới ổ cố định nếu muốn so sánh.
 
+## Kiểm tra axios
+
+Trong lúc quét, script nhặt luôn `package.json` của mọi `node_modules\axios` và mọi thư mục `node_modules\plain-crypto-js` (gần như không tốn thêm thời gian), rồi gom vào tab **axios** của report. Console in một dòng tóm tắt: `axios: N bản, cần nâng X, bị cài mã độc Y, dấu vết RAT Z`.
+
+- **Bản bị cài mã độc:** `axios@1.14.1` và `axios@0.30.4` (công bố ngày 31/03/2026, bị npm gỡ sau khoảng 3 giờ), kèm package `plain-crypto-js`. Thấy bất kỳ cái nào, hay thấy dấu vết dưới đây, thì **xử lý như máy đã bị xâm nhập**: cô lập máy, xoá `node_modules\plain-crypto-js`, đổi toàn bộ token và mật khẩu từng dùng trên máy.
+- **Dấu vết RAT** (chỉ đọc, theo Datadog Security Labs): `%PROGRAMDATA%\wt.exe`, `%PROGRAMDATA%\system.bat`, `%TEMP%\6202033.*`, khoá Run `MicrosoftUpdate` của các user đang đăng nhập, và `sfrclak` trong DNS cache.
+- **Cần nâng:** bản thấp hơn mức đã vá các advisory công bố đến 28/11/2026 (1.21.0 cho nhánh 1.x, 0.35.0 cho nhánh 0.x). Bản đích khi nâng là bản mới nhất lúc viết (1.22.0 / 0.36.0). Các hằng số này nằm đầu `scan.ps1` (`$AxiosBad`, `$AxiosLatest`, `$AxiosMinSafe`); cập nhật khi có bản mới.
+- **Phạm vi:** vùng quét mặc định **cộng các ổ cố định khác** (D:, E:, ...), chỉ để tìm package, không tính vào báo cáo dung lượng. Bỏ bằng `-NoOtherDrives` nếu ổ đó rất lớn. Không bao phủ lockfile, bản cài global, Docker image, CI, và máy macOS/Linux.
+- **Giới hạn quan trọng:** không thấy gì chỉ nghĩa là *không thấy dấu vết lúc quét*. Mã độc tự xoá một phần dấu vết và bản độc đã bị npm gỡ, nên kết quả không chứng minh máy chưa từng cài.
+
 ## Cách quét và giới hạn
 
 - Bộ quét viết bằng C# (biên dịch bằng `Add-Type` lúc chạy), quét song song, đi qua được đường dẫn dài > 260 ký tự (`node_modules`). Mỗi thư mục ghi lại dung lượng, số file và thời điểm sửa gần nhất của file trong đó; mỗi file lớn ghi lại dung lượng và ngày sửa; mọi file được cộng dồn theo đuôi.
@@ -133,4 +145,6 @@ Các lớp bảo vệ:
 
 ✅ **Upload và QR (kiểm chứng ở phía macOS):** công cụ upload nhận đúng body multipart kiểu .NET `HttpClient` (đã gửi thử bằng byte y hệt, file 8 MB vẫn nhận); trang QR chạy trong Chrome và **ảnh chụp trang được quét ra đúng URL** bằng bộ giải mã QR của macOS (85/85 mã thử, phiên bản 1-13, đủ 8 mặt nạ).
 
-⚠️ **Chưa kiểm chứng trên Windows:** hàm upload `Send-Report` (viết bằng `HttpClient`, chưa chạy trên PowerShell thật), tab **Thay đổi** khi script tự so hai snapshot do chính nó ghi (mới thử bằng dữ liệu ghép tay), các mục `-Clean` ngoài `npm` (`temp`, `chrome-model`, `firefox-cache`, `wu`, `devcache`, `hibernate`), và mở report bằng `-Open`. Script được viết trên macOS không có PowerShell, nên lần đầu dùng `-Clean` trên máy mới hãy chạy `-Clean -DryRun -NoScan` để xem trước. Nếu có lỗi, dán nguyên thông báo lỗi để sửa.
+✅ **axios:** tab axios được thử trong Chrome với dữ liệu kiểm kê thật (60 vị trí, 471 bản trên 17 máy) và ca giả lập có bản độc + dấu vết RAT (khung đỏ, cảnh báo ở Tổng quan); thuật toán đọc phiên bản (khoá `"version"` đầu tiên) được thử đúng trên `package.json` thật của 6 bản axios tải từ npm.
+
+⚠️ **Chưa kiểm chứng trên Windows:** phần C# nhặt axios và `plain-crypto-js`, hàm `Test-AxiosIoc` (kiểm tra dấu vết RAT), quét thêm ổ cố định khác, hàm upload `Send-Report` (viết bằng `HttpClient`, chưa chạy trên PowerShell thật), tab **Thay đổi** khi script tự so hai snapshot do chính nó ghi (mới thử bằng dữ liệu ghép tay), các mục `-Clean` ngoài `npm` (`temp`, `chrome-model`, `firefox-cache`, `wu`, `devcache`, `hibernate`), và mở report bằng `-Open`. Script được viết trên macOS không có PowerShell, nên lần đầu dùng `-Clean` trên máy mới hãy chạy `-Clean -DryRun -NoScan` để xem trước. Nếu có lỗi, dán nguyên thông báo lỗi để sửa.
