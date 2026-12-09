@@ -29,6 +29,7 @@ Mở PowerShell bằng quyền Administrator (để đọc được nhiều thư
 | `-NoSave` | Không lưu snapshot (HTML vẫn ghi) | tắt |
 | `-Clean` | Dọn các thứ xoá được (xem mục *Dọn dẹp*) | tắt |
 | `-CleanItems` | Mục cần dọn: `temp, npm, chrome-model, firefox-cache, wu, devcache, hibernate`, hoặc `all` | `temp, npm, chrome-model, firefox-cache, wu` |
+| `-OlderThanDays` | Với `zap-sessions`, `screamingfrog`: chỉ xoá thứ không sửa trong từng đó ngày | 30 |
 | `-DryRun` | Chỉ đo dung lượng sẽ giải phóng, không xoá gì (cùng `-Clean`) | tắt |
 | `-Yes` | Không hỏi xác nhận (cùng `-Clean`) | tắt |
 | `-NoScan` | Chỉ dọn, bỏ qua bước quét ổ đĩa (cùng `-Clean`) | tắt |
@@ -86,6 +87,10 @@ Xoá các thứ an toàn để xoá, rút ra từ kết quả quét thực tế.
 | `wu` | `C:\Windows\SoftwareDistribution\Download` (dừng rồi bật lại dịch vụ `wuauserv`, `bits`) | có | có |
 | `devcache` | `~\.cache\selenium` và `~\.cache\puppeteer` (lần chạy test sau phải tải lại vài GB) | không | không |
 | `hibernate` | `powercfg /h off` (xoá `hiberfil.sys`, tắt luôn Fast Startup) | không | có |
+| `zap-sessions` | `~\ZAP\sessions` và `~\OWASP ZAP\sessions`: chỉ file không sửa trong `-OlderThanDays` ngày (mặc định 30). Session ZAP là kết quả quét bảo mật, nên xác nhận với chủ máy trước | không, chỉ khi gọi tên | không |
+| `screamingfrog` | `~\.ScreamingFrogSEOSpider\ProjectInstanceData`: xoá **nguyên** thư mục của lần crawl nào có file mới nhất cũ hơn `-OlderThanDays` ngày (không xoá lẻ file). Đóng Screaming Frog trước | không, chỉ khi gọi tên | không |
+
+`zap-sessions` và `screamingfrog` là **dữ liệu người dùng**, không phải cache nên không tự tạo lại được: chúng chỉ chạy khi bạn gọi tên trong `-CleanItems` và **không** nằm trong `all`. Nên chạy với `-DryRun` hoặc không có `-Yes` để xem dung lượng và được hỏi trước. Ví dụ gọi tên: `-CleanItems temp,npm,hibernate,zap-sessions,screamingfrog`.
 
 Các lớp bảo vệ:
 - Chỉ xoá đúng các đường dẫn trong bảng trên, tính từ biến môi trường của user đang chạy. Từ chối gốc ổ đĩa; từ chối `%TEMP%` nếu tên thư mục không có `tmp`/`temp`.

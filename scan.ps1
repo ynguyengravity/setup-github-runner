@@ -36,8 +36,13 @@
 
 .PARAMETER CleanItems
   Mục cần dọn, cách nhau dấu phẩy. Mặc định: temp, npm, chrome-model, firefox-cache, wu.
-  Mục khác phải gọi tên: devcache (cache Selenium/Puppeteer, lần chạy sau phải tải lại), hibernate (tắt Hibernate, xoá hiberfil.sys). 'all' = tất cả.
+  Mục khác phải gọi tên: devcache (cache Selenium/Puppeteer, lần chạy sau phải tải lại), hibernate (tắt Hibernate, xoá hiberfil.sys).
+  Hai mục dữ liệu người dùng, chỉ chạy khi gọi tên và KHÔNG nằm trong 'all': zap-sessions (session OWASP ZAP cũ), screamingfrog (dữ liệu crawl Screaming Frog cũ); xem -OlderThanDays.
+  'all' = tất cả mục còn lại.
   Mục wu và hibernate cần PowerShell chạy bằng quyền Administrator.
+
+.PARAMETER OlderThanDays
+  Với các mục dọn dữ liệu cũ (zap-sessions, screamingfrog): chỉ xoá thứ không được sửa trong từng đó ngày trở lên. Mặc định 30.
 
 .PARAMETER DryRun
   Chỉ đo và liệt kê dung lượng sẽ giải phóng, không xoá gì (dùng cùng -Clean).
@@ -85,7 +90,8 @@ param(
     [double]$ShowMinMB = 50,
     [double]$KeepMinMB = 1,
     [double]$FileMinMB = 20,
-    [int]$Workers = 8
+    [int]$Workers = 8,
+    [int]$OlderThanDays = 30
 )
 
 $ErrorActionPreference = 'Stop'
@@ -1772,7 +1778,10 @@ $CleanCatalog = @(
     @{ Key = 'firefox-cache'; Default = $true;  Admin = $false; Name = 'Cache Firefox' },
     @{ Key = 'wu';            Default = $true;  Admin = $true;  Name = 'Cache Windows Update' },
     @{ Key = 'devcache';      Default = $false; Admin = $false; Name = 'Cache Selenium/Puppeteer (.cache)' },
-    @{ Key = 'hibernate';     Default = $false; Admin = $true;  Name = 'Tắt Hibernate (xoá hiberfil.sys)' }
+    @{ Key = 'hibernate';     Default = $false; Admin = $true;  Name = 'Tắt Hibernate (xoá hiberfil.sys)' },
+    # dữ liệu người dùng (không phải cache): chỉ chạy khi gọi tên, không nằm trong 'all', chỉ xoá thứ cũ hơn -OlderThanDays
+    @{ Key = 'zap-sessions';  Default = $false; Admin = $false; Explicit = $true; Name = 'Session OWASP ZAP cũ' },
+    @{ Key = 'screamingfrog'; Default = $false; Admin = $false; Explicit = $true; Name = 'Dữ liệu crawl Screaming Frog cũ' }
 )
 
 function Test-Admin {
@@ -1793,7 +1802,7 @@ function Resolve-CleanKeys([string[]]$names) {
     if (-not $names -or $names.Count -eq 0) {
         return @($CleanCatalog | Where-Object { $_.Default } | ForEach-Object { $_.Key })
     }
-    if ($names -contains 'all') { return $all }
+    if ($names -contains 'all') { return @($CleanCatalog | Where-Object { -not $_.Explicit } | ForEach-Object { $_.Key }) }
     foreach ($n in $names) {
         if ($all -notcontains $n) { throw ('-CleanItems không có mục "' + $n + '". Các mục: ' + ($all -join ', ') + ', all') }
     }
@@ -1810,7 +1819,22 @@ function Get-CleanTargets([string]$key) {
         'firefox-cache' { return @(Get-ChildItem -LiteralPath "$local\Mozilla\Firefox\Profiles" -Directory -ErrorAction SilentlyContinue | ForEach-Object { Join-Path $_.FullName 'cache2' }) }
         'wu'            { return @("$env:SystemRoot\SoftwareDistribution\Download") }
         'devcache'      { return @("$HomeDir\.cache\selenium", "$HomeDir\.cache\puppeteer") }
+        'zap-sessions'  { return @("$HomeDir\ZAP\sessions", "$HomeDir\OWASP ZAP\sessions") }
+        'screamingfrog' { return @("$HomeDir\.ScreamingFrogSEOSpider\ProjectInstanceData") }
         default         { return @() }
+    }
+}
+
+# Mỗi thư mục con của $root là một "đơn vị" (vd. một lần crawl): chỉ xoá nguyên đơn vị khi file mới nhất bên trong cũ hơn mốc.
+# Không xoá lẻ từng file, vì đơn vị còn đang dùng mà mất vài file thì hỏng cả dữ liệu.
+function Clear-OldUnits($cleaner, [string]$root, [datetime]$cutoff, [bool]$simulate) {
+    if (-not [IO.Directory]::Exists($root)) { return }
+    foreach ($d in @(Get-ChildItem -LiteralPath $root -Directory -Force -ErrorAction SilentlyContinue)) {
+        if ($d.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+        $newest = (Get-ChildItem -LiteralPath $d.FullName -Recurse -File -Force -ErrorAction SilentlyContinue | Measure-Object -Property LastWriteTime -Maximum).Maximum
+        if (-not $newest -or $newest -ge $cutoff) { continue }
+        $cleaner.Run($d.FullName)
+        if (-not $simulate) { Remove-Item -LiteralPath $d.FullName -Force -ErrorAction SilentlyContinue }
     }
 }
 
@@ -1843,6 +1867,7 @@ function Invoke-CleanItem($item, [bool]$simulate, [bool]$isAdmin) {
 
     $cutoff = [DateTime]::MaxValue
     if ($item.Key -eq 'temp') { $cutoff = (Get-Date).AddDays(-1) }
+    if ($item.Key -eq 'zap-sessions' -or $item.Key -eq 'screamingfrog') { $cutoff = (Get-Date).AddDays(-$OlderThanDays) }
     $cleaner = $CleanerType::new($simulate, $cutoff)
 
     # Windows Update giữ file trong Download: dừng dịch vụ trong lúc xoá rồi bật lại đúng cái đã chạy
@@ -1859,7 +1884,13 @@ function Invoke-CleanItem($item, [bool]$simulate, [bool]$isAdmin) {
                 $res.Status = 'bỏ qua - thư mục TEMP bất thường: ' + $t
                 continue
             }
-            try { $cleaner.Run($t) } catch { $res.Status = 'lỗi - ' + $_.Exception.Message }
+            try {
+                if ($item.Key -eq 'screamingfrog') {
+                    Clear-OldUnits $cleaner $t $cutoff $simulate
+                } else {
+                    $cleaner.Run($t)
+                }
+            } catch { $res.Status = 'lỗi - ' + $_.Exception.Message }
         }
     } finally {
         if ($stopped.Count -gt 0) { $stopped | Start-Service -ErrorAction SilentlyContinue }
@@ -1893,7 +1924,7 @@ function Invoke-Clean([string[]]$keys, [bool]$simulate, [bool]$assumeYes) {
             return [pscustomobject]@{ Results = $plan; DryRun = $true; Drive = $drive; FreeBeforeKb = $freeBefore; FreeAfterKb = $freeBefore }
         }
         try {
-            $ans = Read-Host 'Xoá các mục trên? Hãy đóng Chrome/Edge/Firefox và dừng job Selenium/Puppeteer trước (y/N)'
+            $ans = Read-Host 'Xoá các mục trên? Hãy đóng các ứng dụng liên quan (trình duyệt, ZAP, Screaming Frog, job Selenium/Puppeteer) trước (y/N)'
         } catch {
             throw 'Không hỏi xác nhận được (chạy không tương tác). Thêm -Yes để bỏ qua bước hỏi.'
         }
