@@ -177,16 +177,17 @@ Cùng công cụ, viết lại cho macOS: quét dung lượng, so với lần qu
 
 ## Chạy (macOS)
 
-Mở Terminal và dán một lệnh duy nhất. Nó quét, ghi report HTML, **upload report lên S3 Upload Tool** và mở bằng Chrome kèm **trang QR** của link. Lệnh này **không xoá gì**:
+Đóng Chrome, Firefox và Xcode (nếu mở), mở Terminal rồi dán một lệnh duy nhất. Nó dọn các mục mặc định, quét, ghi report HTML, **upload report lên S3 Upload Tool** và mở bằng Chrome kèm **trang QR** của link:
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/ynguyengravity/setup-github-runner/win-scan/scan.sh) --upload --open
+bash <(curl -fsSL https://raw.githubusercontent.com/ynguyengravity/setup-github-runner/win-scan/scan.sh) --clean --yes --upload --open
 ```
 
 - Lệnh tải `scan.sh` từ link raw nên **repo phải để public**. Nếu repo chuyển private, link raw trả 404; khi đó dùng GitHub API với token chỉ đọc: `export GH_TOKEN=<fine-grained token, quyền Contents: Read trên repo này>` rồi thay phần `curl ...` bằng `curl -fsSL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.raw" "https://api.github.com/repos/ynguyengravity/setup-github-runner/contents/scan.sh?ref=win-scan"`, hoặc `gh api -H "Accept: application/vnd.github.raw" "repos/ynguyengravity/setup-github-runner/contents/scan.sh?ref=win-scan"` trên máy đã đăng nhập `gh`.
+- Lệnh có **`--yes`**: script **xoá luôn không hỏi** các mục dọn mặc định (cache npm, cache Firefox, cache tải về của Homebrew, model AI của Chrome, và mục con của `$TMPDIR`/`/tmp` mà cả cây không được sửa từ 3 ngày; xem *Dọn dẹp trên macOS*), rồi in bảng đã giải phóng bao nhiêu. Chỉ là cache/temp, không đụng dữ liệu cá nhân hay project. Muốn xem trước không xoá: thay `--clean --yes` bằng `--clean --dry-run --no-scan`; muốn được hỏi `y/N`: bỏ `--yes`; muốn dọn thêm (cache Selenium/Gradle/Xcode/trình duyệt, log, thùng rác): thêm `--clean-items` (xem bảng dưới).
 - Dạng `bash <(...)` giữ nguyên bàn phím cho script (cần khi script hỏi `y/N`). Đừng dùng `curl ... | bash` với `--clean` mà không có `--yes`.
 - Lần đầu macOS có thể hiện hộp thoại "Terminal muốn truy cập Desktop / Documents / Downloads ...": bấm **Cho phép**. Muốn đọc được nhiều hơn và không bị hỏi, cấp **Full Disk Access** cho Terminal (System Settings > Privacy & Security > Full Disk Access) rồi chạy lại. Thư mục bị chặn được liệt kê trong report ("không đọc được"). Chạy tự động mà không ai bấm hộp thoại thì lần quét có thể bị treo chờ.
-- Dọn dẹp là tuỳ chọn, tắt mặc định (xem bên dưới). Xem trước không xoá: thêm `--clean --dry-run --no-scan`; được hỏi `y/N` rồi mới xoá: thêm `--clean`; xoá luôn không hỏi: thêm `--clean --yes`.
+- Mục nào cần quyền mà Terminal chưa có (vd. model AI của Chrome khi chưa cấp Full Disk Access) được bỏ qua và ghi rõ "không đọc được" trong bảng đã dọn, không làm hỏng lần chạy.
 - Report mặc định ở `~/Library/Application Support/Mornintor/reports/<ngày>.html` (kèm `latest.html`), snapshot ở `.../data/<ngày>.tsv` (1 file/ngày, giữ 90 ngày). Lần sau tự so với snapshot gần nhất trước hôm nay.
 - GitHub cache link raw khoảng 5 phút sau mỗi lần push. Muốn cố định một phiên bản, thay `win-scan` trong link bằng mã commit đầy đủ.
 
