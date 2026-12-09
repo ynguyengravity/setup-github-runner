@@ -39,7 +39,8 @@
   Mục khác phải gọi tên: devcache (cache Selenium/Puppeteer, lần chạy sau phải tải lại), hibernate (tắt Hibernate, xoá hiberfil.sys).
   Cache/log tạo lại được, gọi tên mới chạy: browser-cache (cache Edge/Chrome), windows-logs (log Windows cũ, cần Admin), google-updater (crx_cache của Google, cần Admin).
   Ba mục dữ liệu người dùng/project, chỉ chạy khi gọi tên và KHÔNG nằm trong 'all': zap-sessions (session OWASP ZAP cũ), screamingfrog (dữ liệu crawl Screaming Frog cũ),
-  node-modules-old (node_modules của project không động tới từ lâu, cài lại được bằng npm ci); xem -OlderThanDays.
+  node-modules-old (node_modules của project không động tới từ lâu, cài lại được bằng npm ci); xem -OlderThanDays;
+  node-modules-axios (xoá node_modules của project có axios, CHỈ trên máy hostname không chứa "cullat").
   'all' = tất cả mục còn lại.
   Mục wu và hibernate cần PowerShell chạy bằng quyền Administrator.
 
@@ -1977,7 +1978,8 @@ $CleanCatalog = @(
     # dữ liệu người dùng (không phải cache): chỉ chạy khi gọi tên, không nằm trong 'all', chỉ xoá thứ cũ hơn -OlderThanDays
     @{ Key = 'zap-sessions';  Default = $false; Admin = $false; Explicit = $true; Name = 'Session OWASP ZAP cũ' },
     @{ Key = 'screamingfrog'; Default = $false; Admin = $false; Explicit = $true; Name = 'Dữ liệu crawl Screaming Frog cũ' },
-    @{ Key = 'node-modules-old'; Default = $false; Admin = $false; Explicit = $true; Name = 'node_modules của project cũ (cài lại được bằng npm ci)' }
+    @{ Key = 'node-modules-old'; Default = $false; Admin = $false; Explicit = $true; Name = 'node_modules của project cũ (cài lại được bằng npm ci)' },
+    @{ Key = 'node-modules-axios'; Default = $false; Admin = $false; Explicit = $true; Name = 'node_modules có axios (chỉ máy hostname không chứa cullat)' }
 )
 
 function Test-Admin {
@@ -2168,6 +2170,79 @@ function Find-OldNodeModules([datetime]$cutoff) {
     return @($found)
 }
 
+# node_modules này có axios không: trực tiếp (node_modules\axios) hoặc lồng một cấp (node_modules\<package>\node_modules\axios, kể cả @scope).
+function Test-NodeModulesHasAxios([string]$nm) {
+    try {
+        if ([IO.File]::Exists($nm + '\axios\package.json')) { return $true }
+        foreach ($pkg in [IO.Directory]::GetDirectories($nm)) {
+            if ([IO.Path]::GetFileName($pkg).StartsWith('@')) {
+                foreach ($sp in [IO.Directory]::GetDirectories($pkg)) {
+                    if ([IO.File]::Exists($sp + '\node_modules\axios\package.json')) { return $true }
+                }
+            } elseif ([IO.File]::Exists($pkg + '\node_modules\axios\package.json')) {
+                return $true
+            }
+        }
+    } catch { }
+    return $false
+}
+
+# Tìm node_modules (cấp project) có axios, để xoá TRỌN. Không cần lockfile hay tuổi project (theo yêu cầu), nhưng vẫn giữ các chốt chặn:
+# project phải có package.json cạnh node_modules; node_modules không phải junction/symlink và không nằm trong app Electron (resources\app);
+# bỏ qua project đang có tiến trình chạy với đường dẫn project (xoá giữa chừng sẽ làm hỏng nửa chừng) và đếm vào $state.Busy.
+# Chỉ tìm trong thư mục của user và các ổ cố định khác; không đi vào node_modules, thư mục bắt đầu bằng '.', AppData, runner CI.
+function Find-AxiosNodeModules($state) {
+    $roots = @($HomeDir)
+    $sys = $env:SystemDrive + '\'
+    foreach ($drv in [IO.DriveInfo]::GetDrives()) {
+        if ($drv.DriveType -eq [IO.DriveType]::Fixed -and $drv.IsReady -and ($drv.Name -ne $sys)) { $roots += $drv.Name }
+    }
+    $skip = @('AppData', '$Recycle.Bin', 'System Volume Information', 'Windows', 'Program Files', 'Program Files (x86)', 'ProgramData',
+              'scoop', 'inetpub', 'actions-runner', '_work', '_actions', '_tool', 'hostedtoolcache', 'WindowsApps', 'MSOCache',
+              'Recovery', 'PerfLogs', 'Config.Msi', 'conda', 'miniconda3', 'anaconda3')
+    $busy = @()
+    try {
+        $busy = @(Get-CimInstance -ClassName Win32_Process -ErrorAction Stop | ForEach-Object { $_.CommandLine } | Where-Object { $_ })
+    } catch { }
+    $found = New-Object 'System.Collections.Generic.List[string]'
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' -ArgumentList ([StringComparer]::OrdinalIgnoreCase)
+    $stack = New-Object 'System.Collections.Generic.Stack[string]'
+    foreach ($r in $roots) {
+        if ($r -and [IO.Directory]::Exists($r) -and $seen.Add($r)) { $stack.Push($r) }
+    }
+    $visited = 0
+    while ($stack.Count -gt 0 -and $visited -lt 400000) {
+        $cur = $stack.Pop()
+        $visited++
+        $subs = $null
+        try { $subs = [IO.Directory]::GetDirectories($cur) } catch { continue }
+        foreach ($sub in $subs) {
+            $name = [IO.Path]::GetFileName($sub)
+            if ($name -eq 'node_modules') {
+                try {
+                    if (([IO.File]::GetAttributes($sub) -band [IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
+                    if ($sub.IndexOf('\resources\app', [StringComparison]::OrdinalIgnoreCase) -ge 0) { continue }
+                    if (-not [IO.File]::Exists((Join-Path $cur 'package.json'))) { continue }
+                    if (-not (Test-NodeModulesHasAxios $sub)) { continue }
+                    $running = $false
+                    foreach ($pl in $busy) {
+                        if ($pl.IndexOf($cur, [StringComparison]::OrdinalIgnoreCase) -ge 0) { $running = $true; break }
+                    }
+                    if ($running) { $state.Busy++; continue }
+                    $found.Add($sub)
+                } catch { }
+                continue
+            }
+            if ($name.StartsWith('.') -or ($skip -contains $name)) { continue }
+            try {
+                if (([IO.File]::GetAttributes($sub) -band [IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
+            } catch { continue }
+            if ($seen.Add($sub)) { $stack.Push($sub) }
+        }
+    }
+    return @($found)
+}
+
 # Mỗi thư mục con của $root là một "đơn vị" (vd. một lần crawl): chỉ xoá nguyên đơn vị khi file mới nhất bên trong cũ hơn mốc.
 # Không xoá lẻ từng file, vì đơn vị còn đang dùng mà mất vài file thì hỏng cả dữ liệu.
 function Clear-OldUnits($cleaner, [string]$root, [datetime]$cutoff, [bool]$simulate) {
@@ -2186,6 +2261,11 @@ function Invoke-CleanItem($item, [bool]$simulate, [bool]$isAdmin) {
     $res = [pscustomobject]@{ Key = $item.Key; Name = $item.Name; Bytes = 0L; Files = 0L; Failed = 0L; Status = '' }
     if ($item.Admin -and -not $isAdmin) {
         $res.Status = 'bỏ qua - cần chạy PowerShell bằng quyền Administrator'
+        return $res
+    }
+    # xoá node_modules có axios chỉ trên máy hostname KHÔNG chứa 'cullat' (máy cullat giữ nguyên); không đọc được hostname thì cũng bỏ qua
+    if ($item.Key -eq 'node-modules-axios' -and (-not $env:COMPUTERNAME -or $env:COMPUTERNAME -match 'cullat')) {
+        $res.Status = 'bỏ qua - hostname chứa "cullat" (hoặc không đọc được hostname)'
         return $res
     }
 
@@ -2213,8 +2293,10 @@ function Invoke-CleanItem($item, [bool]$simulate, [bool]$isAdmin) {
     if ($item.Key -eq 'zap-sessions' -or $item.Key -eq 'screamingfrog' -or $item.Key -eq 'windows-logs') { $cutoff = (Get-Date).AddDays(-$OlderThanDays) }
     $nmDays = [math]::Max($OlderThanDays, 90)
     if ($item.Key -eq 'node-modules-old') { $cutoff = (Get-Date).AddDays(-$nmDays) }
-    # node_modules chọn theo tuổi cả project rồi xoá TRỌN: không để Cleaner giữ lại vài file mới (sẽ để lại node_modules hỏng một nửa)
-    if ($item.Key -eq 'node-modules-old') {
+    $isNm = ($item.Key -eq 'node-modules-old' -or $item.Key -eq 'node-modules-axios')
+    $busyState = @{ Busy = 0 }
+    # node_modules được chọn rồi xoá TRỌN: không để Cleaner giữ lại vài file mới (sẽ để lại node_modules hỏng một nửa)
+    if ($isNm) {
         $cleaner = $CleanerType::new($simulate, [DateTime]::MaxValue)
     } else {
         $cleaner = $CleanerType::new($simulate, $cutoff)
@@ -2229,10 +2311,12 @@ function Invoke-CleanItem($item, [bool]$simulate, [bool]$isAdmin) {
     try {
         if ($item.Key -eq 'node-modules-old') {
             $targets = @(Find-OldNodeModules $cutoff)
+        } elseif ($item.Key -eq 'node-modules-axios') {
+            $targets = @(Find-AxiosNodeModules $busyState)
         } else {
             $targets = @(Get-CleanTargets $item.Key)
         }
-        if ($item.Key -eq 'node-modules-old' -and $simulate -and $targets.Count -gt 0) {
+        if ($isNm -and $simulate -and $targets.Count -gt 0) {
             Write-Host ('  Các node_modules sẽ xoá (' + $targets.Count + '), đường dẫn và dung lượng:')
         }
         foreach ($t in $targets) {
@@ -2247,7 +2331,7 @@ function Invoke-CleanItem($item, [bool]$simulate, [bool]$isAdmin) {
             try {
                 if ($item.Key -eq 'screamingfrog') {
                     Clear-OldUnits $cleaner $t $cutoff $simulate
-                } elseif ($item.Key -eq 'node-modules-old') {
+                } elseif ($isNm) {
                     # chốt chặn lần hai: không bao giờ đi vào symlink/junction
                     if (([IO.File]::GetAttributes($t) -band [IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
                     $before = $cleaner.Bytes
@@ -2267,6 +2351,11 @@ function Invoke-CleanItem($item, [bool]$simulate, [bool]$isAdmin) {
     $res.Failed = $cleaner.Failed
     if (-not $res.Status -and $item.Key -eq 'node-modules-old' -and $targets.Count -gt 0) {
         $res.Status = '' + $targets.Count + ' thư mục node_modules (project không động tới trên ' + $nmDays + ' ngày)'
+        if ($cleaner.Failed -gt 0) { $res.Status += '; ' + $cleaner.Failed + ' file đang được dùng, bỏ qua' }
+    }
+    if (-not $res.Status -and $item.Key -eq 'node-modules-axios' -and ($targets.Count -gt 0 -or $busyState.Busy -gt 0)) {
+        $res.Status = '' + $targets.Count + ' thư mục node_modules có axios'
+        if ($busyState.Busy -gt 0) { $res.Status += '; bỏ qua ' + $busyState.Busy + ' project đang có tiến trình chạy' }
         if ($cleaner.Failed -gt 0) { $res.Status += '; ' + $cleaner.Failed + ' file đang được dùng, bỏ qua' }
     }
     if (-not $res.Status -and $cleaner.Files -eq 0) { $res.Status = 'không có gì để dọn' }
