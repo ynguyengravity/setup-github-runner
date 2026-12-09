@@ -529,7 +529,13 @@ namespace Mornintor
         bool Clear(string dir, bool keepSelf)
         {
             // đọc trước khi xóa nội dung vì xóa file làm đổi mtime của chính thư mục
-            DateTime dirTime = Directory.GetLastWriteTime(dir);
+            DateTime dirTime;
+            try
+            {
+                dirTime = Directory.GetLastWriteTime(dir);
+            }
+            catch (UnauthorizedAccessException) { return false; }   // thư mục của TrustedInstaller... không đọc được thuộc tính: bỏ qua thư mục này
+            catch (IOException) { return false; }
             List<FileSystemInfo> entries;
             try
             {
@@ -541,23 +547,28 @@ namespace Mornintor
             bool empty = true;
             foreach (FileSystemInfo e in entries)
             {
-                FileAttributes a = e.Attributes;
-                if ((a & FileAttributes.Directory) != 0)
+                try
                 {
-                    if ((a & FileAttributes.ReparsePoint) != 0)
+                    FileAttributes a = e.Attributes;
+                    if ((a & FileAttributes.Directory) != 0)
                     {
-                        // symlink/junction: chỉ gỡ chính liên kết, không đi vào bên trong
-                        if (e.LastWriteTime >= cutoff || !RemoveDir(e.FullName)) empty = false;
+                        if ((a & FileAttributes.ReparsePoint) != 0)
+                        {
+                            // symlink/junction: chỉ gỡ chính liên kết, không đi vào bên trong
+                            if (e.LastWriteTime >= cutoff || !RemoveDir(e.FullName)) empty = false;
+                        }
+                        else if (!Clear(e.FullName, false))
+                        {
+                            empty = false;
+                        }
                     }
-                    else if (!Clear(e.FullName, false))
+                    else if (!RemoveFile((FileInfo)e, a))
                     {
                         empty = false;
                     }
                 }
-                else if (!RemoveFile((FileInfo)e, a))
-                {
-                    empty = false;
-                }
+                catch (UnauthorizedAccessException) { empty = false; }   // một mục không truy cập được thì bỏ qua mục đó, không dừng cả lần dọn
+                catch (IOException) { empty = false; }
             }
             if (!keepSelf && empty && (dirTime >= cutoff || !RemoveDir(dir))) empty = false;
             return empty;
