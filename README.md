@@ -18,6 +18,54 @@ Mở PowerShell (nên mở bằng quyền Administrator để đọc được nh
 - `-Open` mở file HTML bằng Chrome khi xong. Bỏ đi nếu chỉ cần đường dẫn file (được in ở dòng cuối).
 - Muốn cố định phiên bản: thay `win-scan` trong link bằng mã commit.
 
+## Lệnh hay dùng
+
+Mở PowerShell bằng quyền Administrator rồi dán nguyên dòng. Khi dùng `-Clean`, đóng Chrome/Edge/Firefox và dừng job Selenium/Puppeteer trước.
+
+**Quét và mở report:**
+```powershell
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072; & ([scriptblock]::Create((irm https://raw.githubusercontent.com/ynguyengravity/setup-github-runner/win-scan/scan.ps1))) -Open
+```
+
+**Dọn rồi quét lại** (có hỏi `y/N` trước khi xoá; report phản ánh trạng thái sau khi dọn, có mục "Đã dọn"):
+```powershell
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072; & ([scriptblock]::Create((irm https://raw.githubusercontent.com/ynguyengravity/setup-github-runner/win-scan/scan.ps1))) -Clean -Open
+```
+
+**Dọn không hỏi rồi quét lại**, gồm cả cache Selenium/Puppeteer (dùng cho nhiều máy; thêm `hibernate` vào danh sách để xoá cả `hiberfil.sys`):
+```powershell
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072; & ([scriptblock]::Create((irm https://raw.githubusercontent.com/ynguyengravity/setup-github-runner/win-scan/scan.ps1))) -Clean -Yes -CleanItems temp,npm,chrome-model,firefox-cache,wu,devcache -Open
+```
+
+**Xem trước sẽ dọn được bao nhiêu** (không xoá, không quét):
+```powershell
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072; & ([scriptblock]::Create((irm https://raw.githubusercontent.com/ynguyengravity/setup-github-runner/win-scan/scan.ps1))) -Clean -DryRun -NoScan -Open
+```
+
+**Chỉ dọn, không quét** (nhanh, không hỏi):
+```powershell
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072; & ([scriptblock]::Create((irm https://raw.githubusercontent.com/ynguyengravity/setup-github-runner/win-scan/scan.ps1))) -Clean -Yes -NoScan
+```
+
+**Dọn một mục** (ví dụ chỉ cache npm, có hỏi `y/N`):
+```powershell
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072; & ([scriptblock]::Create((irm https://raw.githubusercontent.com/ynguyengravity/setup-github-runner/win-scan/scan.ps1))) -Clean -CleanItems npm -NoScan
+```
+
+**Quét cả ổ C:** (lâu hơn; hard link làm tổng có thể lớn hơn "đã dùng" thật):
+```powershell
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072; & ([scriptblock]::Create((irm https://raw.githubusercontent.com/ynguyengravity/setup-github-runner/win-scan/scan.ps1))) -Path C:\ -Open
+```
+
+**So với một ngày cụ thể** (cần khi quét hai lần trong cùng một ngày):
+```powershell
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072; & ([scriptblock]::Create((irm https://raw.githubusercontent.com/ynguyengravity/setup-github-runner/win-scan/scan.ps1))) -Vs 2026-12-08 -Open
+```
+
+Mặc định `-Clean` dọn: Temp (file cũ hơn 1 ngày), cache npm, model AI của Chrome, cache Firefox, cache Windows Update (cần Admin). Quét mà không có `-Clean` thì không xoá gì. Chi tiết từng mục ở phần *Dọn dẹp*.
+
+GitHub cache link raw khoảng 5 phút sau mỗi lần push. Muốn có bản vừa push ngay hoặc chạy đồng loạt một phiên bản cố định, thay `win-scan` trong link bằng mã commit đầy đủ (lấy bằng `git rev-parse HEAD`).
+
 Truyền tham số: thêm sau lệnh, ví dụ `... -Path D:\ -ShowMinMB 100 -Out C:\temp\disk.html`.
 
 | Tham số | Ý nghĩa | Mặc định |
@@ -97,7 +145,7 @@ Xoá các thứ an toàn để xoá, rút ra từ kết quả quét thực tế.
 ... -Clean -Yes -NoScan -CleanItems temp,npm,chrome-model,firefox-cache,wu,devcache
 ```
 
-(`...` là phần lệnh tải script ở mục *Chạy*.)
+(`...` là phần lệnh tải script ở mục *Chạy*; lệnh đầy đủ để dán nằm ở mục *Lệnh hay dùng*.)
 
 Các lớp bảo vệ:
 - Chỉ xoá đúng các đường dẫn trong bảng trên, tính từ biến môi trường của user đang chạy. Từ chối gốc ổ đĩa; từ chối `%TEMP%` nếu tên thư mục không có `tmp`/`temp`.
