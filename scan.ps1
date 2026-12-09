@@ -38,9 +38,11 @@
   Mục cần dọn, cách nhau dấu phẩy. Mặc định: temp, npm, chrome-model, firefox-cache, wu.
   Mục khác phải gọi tên: devcache (cache Selenium/Puppeteer, lần chạy sau phải tải lại), hibernate (tắt Hibernate, xoá hiberfil.sys).
   Cache/log tạo lại được, gọi tên mới chạy: browser-cache (cache Edge/Chrome), windows-logs (log Windows cũ, cần Admin), google-updater (crx_cache của Google, cần Admin).
-  Ba mục dữ liệu người dùng/project, chỉ chạy khi gọi tên và KHÔNG nằm trong 'all': zap-sessions (session OWASP ZAP cũ), screamingfrog (dữ liệu crawl Screaming Frog cũ),
+  Các mục dữ liệu người dùng/project, chỉ chạy khi gọi tên và KHÔNG nằm trong 'all': zap-sessions (session OWASP ZAP cũ), screamingfrog (dữ liệu crawl Screaming Frog cũ),
   node-modules-old (node_modules của project không động tới từ lâu, cài lại được bằng npm ci); xem -OlderThanDays;
-  node-modules-axios (xoá node_modules của project có axios, CHỈ trên máy hostname không chứa "cullat").
+  node-modules-axios (xoá node_modules của project có axios, CHỈ trên máy hostname không chứa "cullat"),
+  cullat-repos (CHỈ trên máy hostname chứa "cullat": xoá cả thư mục của một danh sách repo trong %USERPROFILE%\projects, riêng gravity-cullat-10-2023 chỉ xoá node_modules;
+  chỉ xoá repo không có thay đổi chưa commit, không stash, không commit chưa push, repo khác thì bỏ qua và báo).
   'all' = tất cả mục còn lại.
   Mục wu và hibernate cần PowerShell chạy bằng quyền Administrator.
 
@@ -1981,8 +1983,41 @@ $CleanCatalog = @(
     @{ Key = 'zap-sessions';  Default = $false; Admin = $false; Explicit = $true; Name = 'Session OWASP ZAP cũ' },
     @{ Key = 'screamingfrog'; Default = $false; Admin = $false; Explicit = $true; Name = 'Dữ liệu crawl Screaming Frog cũ' },
     @{ Key = 'node-modules-old'; Default = $false; Admin = $false; Explicit = $true; Name = 'node_modules của project cũ (cài lại được bằng npm ci)' },
-    @{ Key = 'node-modules-axios'; Default = $false; Admin = $false; Explicit = $true; Name = 'node_modules có axios (chỉ máy hostname không chứa cullat)' }
+    @{ Key = 'node-modules-axios'; Default = $false; Admin = $false; Explicit = $true; Name = 'node_modules có axios (chỉ máy hostname không chứa cullat)' },
+    @{ Key = 'cullat-repos'; Default = $false; Admin = $false; Explicit = $true; Name = 'Repo cũ trên máy cullat (git sạch, đã push)' }
 )
+
+# Mục 'cullat-repos': chỉ chạy trên máy hostname chứa "cullat", ở thư mục %USERPROFILE%\projects (theo kiểm kê axios 2026-12-09).
+# Các repo này bị xoá CẢ thư mục, nhưng chỉ khi git sạch và đã push (xem Get-RepoBlocker); repo nào không đạt thì bỏ qua.
+$CullatRepos = @(
+    'gravity-asana-clone-02-2022',
+    'gravity-banners-checker-10-2023',
+    'gravity-comapre-dom-09-2024',
+    'gravity-compare-mapping-screenshot-09-2024',
+    'gravity-crawl-confluence-03-2024',
+    'gravity-honda-calculator-10-2023',
+    'gravity-jenkins-automation-check-ada-10-2023',
+    'gravity-jenkins-automation-check-console-04-2022',
+    'gravity-jenkins-automation-check-google-indexed-v2-10-2023',
+    'gravity-jenkins-automation-compare-headers-10-2023',
+    'gravity-jenkins-automation-frontend-checklist-v2-10-2023',
+    'gravity-jenkins-automation-functionalities-check-v2-10-2023',
+    'gravity-jenkins-automation-links-check-v2-10-2023',
+    'gravity-jenkins-automation-performance-check-v2-10-2023',
+    'gravity-jenkins-automation-redirect-check-v2-10-2023',
+    'gravity-jenkins-automation-screenshot-v2-10-2023',
+    'gravity-jenkins-automation-sitemap-check-urls-v2-10-2023',
+    'gravity-jenkins-automation-spell-check-v2-10-2023',
+    'gravity-maintain-tool-06-2024',
+    'gravity-master-report-03-2022',
+    'gravity-monitor-duty-02-2024',
+    'gravity-projects-creation-10-2023',
+    'gravity-wp-elementor-starter-11-2023',
+    'honda-3d-verify-07-2024',
+    'honda-redesign-events-verify-07-2024'
+)
+# Riêng repo này chỉ xoá các thư mục node_modules, giữ nguyên source.
+$CullatNodeModulesOnly = @('gravity-cullat-10-2023')
 
 function Test-Admin {
     try {
@@ -2287,6 +2322,236 @@ function Test-CullatHost {
     return (-not $any)
 }
 
+# Chỉ true khi đọc được ít nhất một tên máy và tên đó chứa 'cullat'. Khác Test-CullatHost: không đọc được tên thì trả false (không xoá gì).
+function Test-ConfirmedCullatHost {
+    $names = @($env:COMPUTERNAME, [Environment]::MachineName)
+    try { $names += [Net.Dns]::GetHostName() } catch { }
+    foreach ($n in $names) {
+        if ($n -and $n -match 'cullat') { return $true }
+    }
+    return $false
+}
+
+function Find-GitExe {
+    $cmd = Get-Command -Name 'git.exe' -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($cmd -and $cmd.Source) { return $cmd.Source }
+    foreach ($pf in @($env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:ProgramW6432, "$env:LOCALAPPDATA\Programs")) {
+        if ($pf -and $pf -match '^[A-Za-z]:\\') {
+            $g = $pf + '\Git\cmd\git.exe'
+            if ([IO.File]::Exists($g)) { return $g }
+        }
+    }
+    return $null
+}
+
+# Chạy git qua .NET, không dùng lệnh ngoài của PowerShell: stderr của git sẽ thành lỗi dừng script vì $ErrorActionPreference = 'Stop'.
+# Trả về Code (-1 nếu không chạy được hoặc quá 5 phút) và Out. GIT_OPTIONAL_LOCKS=0: git status không ghi lại index của repo.
+function Invoke-GitText([string]$git, [string]$repo, [string]$gitArgs) {
+    $code = -1
+    $text = ''
+    try {
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $git
+        # core.fsmonitor=false: không dựng daemon giữ handle thư mục repo (làm xoá dở)
+        $psi.Arguments = '-C "' + $repo + '" -c core.fsmonitor=false ' + $gitArgs
+        $psi.UseShellExecute = $false
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $psi.CreateNoWindow = $true
+        $psi.EnvironmentVariables['GIT_OPTIONAL_LOCKS'] = '0'
+        $psi.EnvironmentVariables['GIT_TERMINAL_PROMPT'] = '0'
+        # biến môi trường có thể trỏ git sang repo khác
+        $psi.EnvironmentVariables.Remove('GIT_DIR')
+        $psi.EnvironmentVariables.Remove('GIT_WORK_TREE')
+        $p = [System.Diagnostics.Process]::Start($psi)
+        $errTask = $p.StandardError.ReadToEndAsync()
+        $outTask = $p.StandardOutput.ReadToEndAsync()
+        # đọc xong đầu ra rồi mới lấy mã thoát; lỗi/quá hạn thì Code = -1 (không bao giờ thành "sạch")
+        if ($p.WaitForExit(300000) -and $outTask.Wait(60000)) {
+            $text = $outTask.Result
+            $code = $p.ExitCode
+        } else {
+            try { $p.Kill() } catch { }
+        }
+    } catch {
+        $code = -1
+        $text = ''
+    }
+    return [pscustomobject]@{ Code = $code; Out = $text }
+}
+
+# Lý do KHÔNG được xoá repo (Reason rỗng = được xoá). Phải là repo git có remote, không có thay đổi/file chưa commit, không stash,
+# không commit nào chưa có trên remote, không submodule. Git lỗi hay không chạy được thì coi như không an toàn.
+# Ignored: file/thư mục bị .gitignore (trừ node_modules) sẽ mất cùng repo, vd. .env.
+function Get-RepoBlocker([string]$git, [string]$repo) {
+    $ign = New-Object 'System.Collections.Generic.List[string]'
+    $res = [pscustomobject]@{ Reason = ''; Ignored = $ign }
+    if (-not [IO.Directory]::Exists($repo + '\.git') -or -not [IO.File]::Exists($repo + '\.git\HEAD')) { $res.Reason = 'không có thư mục .git hợp lệ nên không kiểm tra được'; return $res }
+    if ([IO.File]::Exists($repo + '\.gitmodules')) { $res.Reason = 'có submodule'; return $res }
+    if ([IO.Directory]::Exists($repo + '\.git\worktrees')) { $res.Reason = 'có git worktree'; return $res }
+    # git phải đang làm việc đúng trên thư mục này, không phải repo cha
+    $r = Invoke-GitText $git $repo 'rev-parse --show-toplevel'
+    if ($r.Code -ne 0) { $res.Reason = 'git rev-parse lỗi (mã ' + $r.Code + ')'; return $res }
+    if ($r.Out.Trim().Replace('/', '\').TrimEnd('\') -ne $repo.TrimEnd('\')) { $res.Reason = 'git không nhận thư mục này là gốc của một repo'; return $res }
+    $r = Invoke-GitText $git $repo 'remote'
+    if ($r.Code -ne 0) { $res.Reason = 'git remote lỗi (mã ' + $r.Code + ')'; return $res }
+    if (-not $r.Out.Trim()) { $res.Reason = 'repo không có remote nào'; return $res }
+    $r = Invoke-GitText $git $repo 'status --porcelain --ignored --untracked-files=normal'
+    if ($r.Code -ne 0) { $res.Reason = 'git status lỗi (mã ' + $r.Code + ')'; return $res }
+    foreach ($line in ($r.Out -split "`n")) {
+        $l = $line.TrimEnd("`r")
+        if (-not $l.Trim()) { continue }
+        if ($l.StartsWith('!! ')) {
+            $ip = $l.Substring(3).Trim('"')
+            if ($ip -notmatch '(^|/)node_modules/?$') {
+                $ign.Add($ip)
+                $inner = $repo + '\' + $ip.TrimEnd('/').Replace('/', '\') + '\.git'
+                if ([IO.Directory]::Exists($inner) -or [IO.File]::Exists($inner)) { $res.Reason = 'có repo git lồng trong thư mục bị .gitignore: ' + $ip; return $res }
+            }
+        } else {
+            $res.Reason = 'có thay đổi hoặc file chưa commit'
+            return $res
+        }
+    }
+    $r = Invoke-GitText $git $repo 'stash list'
+    if ($r.Code -ne 0) { $res.Reason = 'git stash lỗi (mã ' + $r.Code + ')'; return $res }
+    if ($r.Out.Trim()) { $res.Reason = 'có stash'; return $res }
+    $r = Invoke-GitText $git $repo 'log HEAD --branches --tags --not --remotes --oneline -n 1'
+    if ($r.Code -ne 0) { $res.Reason = 'git log lỗi (mã ' + $r.Code + ')'; return $res }
+    if ($r.Out.Trim()) { $res.Reason = 'có commit chưa push'; return $res }
+    return $res
+}
+
+# Các thư mục node_modules trong repo (tối đa 8 cấp thư mục con, vd. packages\lambda\node_modules); không đi vào node_modules, .git, symlink/junction.
+function Get-RepoNodeModules([string]$repo) {
+    $found = New-Object 'System.Collections.Generic.List[string]'
+    $stack = New-Object 'System.Collections.Generic.Stack[object]'
+    $stack.Push(@($repo, 0))
+    while ($stack.Count -gt 0) {
+        $top = $stack.Pop()
+        $dir = [string]$top[0]
+        $depth = [int]$top[1]
+        $subs = $null
+        try { $subs = [IO.Directory]::GetDirectories($dir) } catch { continue }
+        foreach ($s in $subs) {
+            try {
+                if (([IO.File]::GetAttributes($s) -band [IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
+                $name = [IO.Path]::GetFileName($s)
+                if ($name -eq 'node_modules') { $found.Add($s); continue }
+                if ($name -eq '.git') { continue }
+                if ($depth -lt 8) { $stack.Push(@($s, ($depth + 1))) }
+            } catch { continue }
+        }
+    }
+    return $found
+}
+
+# Mục 'cullat-repos'. Điền kết quả vào $res (không trả về gì). Bỏ qua cả mục nếu không chắc hostname là máy cullat.
+function Invoke-CleanCullatRepos($res, [bool]$simulate) {
+    if (-not (Test-ConfirmedCullatHost)) {
+        $res.Status = 'bỏ qua - chỉ chạy trên máy hostname chứa "cullat"'
+        return
+    }
+    $base = $HomeDir + '\projects'
+    if ($base -notmatch '^[A-Za-z]:\\' -or -not [IO.Directory]::Exists($base)) {
+        $res.Status = 'không có thư mục ' + $base
+        return
+    }
+    if (([IO.File]::GetAttributes($base) -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+        $res.Status = 'bỏ qua - ' + $base + ' là symlink/junction'
+        return
+    }
+    $git = Find-GitExe
+    $busyState = @{ Busy = 0; CimFailed = $false }
+    $cleaner = $CleanerType::new($simulate, [DateTime]::MaxValue)
+    $jobs = New-Object 'System.Collections.Generic.List[object]'
+    foreach ($n in $CullatRepos) { $jobs.Add([pscustomobject]@{ Name = $n; Whole = $true }) }
+    foreach ($n in $CullatNodeModulesOnly) { $jobs.Add([pscustomobject]@{ Name = $n; Whole = $false }) }
+    $wholeDone = 0
+    $nmDone = 0
+    $skipped = New-Object 'System.Collections.Generic.List[string]'
+    $lost = New-Object 'System.Collections.Generic.List[string]'
+    if ($simulate) { Write-Host '  Các repo / thư mục sẽ xoá, dung lượng và đường dẫn:' }
+    foreach ($job in $jobs) {
+        $repo = $base + '\' + $job.Name
+        if (-not [IO.Directory]::Exists($repo)) { continue }
+        try {
+            # chốt chặn: không bao giờ đi vào symlink/junction
+            if (([IO.File]::GetAttributes($repo) -band [IO.FileAttributes]::ReparsePoint) -ne 0) { $skipped.Add($job.Name + ' (symlink/junction)'); continue }
+            # chụp danh sách tiến trình ngay trước khi xoá; không đọc được thì dừng hẳn, không coi như "không có tiến trình nào"
+            $cmdNow = @(Get-ProcessCommandLines $busyState)
+            if ($busyState.CimFailed) { break }
+            if (Test-ProjectBusy $repo $cmdNow) { $skipped.Add($job.Name + ' (đang có tiến trình chạy)'); continue }
+            $ignored = @()
+            if ($job.Whole) {
+                if (-not $git) { $skipped.Add($job.Name + ' (không tìm thấy git)'); continue }
+                $chk = Get-RepoBlocker $git $repo
+                if ($chk.Reason) { $skipped.Add($job.Name + ' (' + $chk.Reason + ')'); continue }
+                $ignored = @($chk.Ignored)
+            }
+            $nmList = @(Get-RepoNodeModules $repo)
+            # bằng chứng axios đọc TRƯỚC khi xoá để report không mất dấu bản độc
+            foreach ($nm in $nmList) {
+                $ev = Get-AxiosEvidence $nm
+                foreach ($pe in $ev.Packages) { $res.Axios.Add($pe) }
+                foreach ($qe in $ev.Ioc) { $res.AxiosIoc.Add($qe) }
+            }
+            if ($job.Whole) {
+                $before = $cleaner.Bytes
+                $cleaner.Run($repo)
+                if (-not $simulate) { Remove-EmptyDir $repo }
+                $sizeText = Format-Kb ([long][math]::Floor([double]($cleaner.Bytes - $before) / 1024))
+                if (-not $simulate -and [IO.Directory]::Exists($repo)) {
+                    Write-Host ('    xoá dở {0,10}  {1} (còn file đang được dùng)' -f $sizeText, $repo)
+                    $skipped.Add($job.Name + ' (xoá dở, còn file đang được dùng)')
+                } else {
+                    if ($simulate) { Write-Host ('    {0,10}  {1}' -f $sizeText, $repo) } else { Write-Host ('    đã xoá {0,10}  {1}' -f $sizeText, $repo) }
+                    $wholeDone++
+                    if ($ignored.Count -gt 0) {
+                        $shown = (@($ignored | Select-Object -First 3) -join ', ')
+                        if ($ignored.Count -gt 3) { $shown += ', ... (' + $ignored.Count + ' mục)' }
+                        $lost.Add($job.Name + ': ' + $shown)
+                        Write-Host ('      kèm file bị .gitignore: ' + $shown)
+                    }
+                }
+            } else {
+                foreach ($nm in $nmList) {
+                    if (([IO.File]::GetAttributes($nm) -band [IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
+                    $before = $cleaner.Bytes
+                    $cleaner.Run($nm)
+                    if (-not $simulate) { Remove-EmptyDir $nm }
+                    $sizeText = Format-Kb ([long][math]::Floor([double]($cleaner.Bytes - $before) / 1024))
+                    if (-not $simulate -and [IO.Directory]::Exists($nm)) {
+                        Write-Host ('    xoá dở {0,10}  {1} (còn file đang được dùng)' -f $sizeText, $nm)
+                        $skipped.Add($job.Name + ' (node_modules xoá dở: ' + $nm.Substring($repo.Length + 1) + ')')
+                    } else {
+                        if ($simulate) { Write-Host ('    {0,10}  {1}' -f $sizeText, $nm) } else { Write-Host ('    đã xoá {0,10}  {1}' -f $sizeText, $nm) }
+                        $nmDone++
+                    }
+                }
+            }
+        } catch {
+            $skipped.Add($job.Name + ' (lỗi: ' + $_.Exception.Message + ')')
+        }
+    }
+    $res.Bytes = $cleaner.Bytes
+    $res.Files = $cleaner.Files
+    $res.Failed = $cleaner.Failed
+    $verb = 'đã xoá'
+    if ($simulate) { $verb = 'sẽ xoá' }
+    $parts = New-Object 'System.Collections.Generic.List[string]'
+    if ($wholeDone -gt 0 -or $nmDone -gt 0) { $parts.Add($verb + ' ' + $wholeDone + ' repo (cả thư mục) và ' + $nmDone + ' thư mục node_modules của gravity-cullat') }
+    if ($busyState.CimFailed) { $parts.Add('dừng - không đọc được danh sách tiến trình (WMI) nên không dám xoá tiếp') }
+    if ($skipped.Count -gt 0) {
+        $more = ''
+        if ($skipped.Count -gt 8) { $more = '; ...' }
+        $parts.Add('bỏ qua ' + $skipped.Count + ': ' + (@($skipped | Select-Object -First 8) -join '; ') + $more)
+    }
+    if ($lost.Count -gt 0) { $parts.Add('file bị .gitignore xoá kèm: ' + (@($lost | Select-Object -First 5) -join ' | ')) }
+    if ($cleaner.Failed -gt 0) { $parts.Add('' + $cleaner.Failed + ' file đang được dùng, bỏ qua') }
+    if ($parts.Count -gt 0) { $res.Status = ($parts -join ' | ') } else { $res.Status = 'không có gì để dọn' }
+}
+
 # Mỗi thư mục con của $root là một "đơn vị" (vd. một lần crawl): chỉ xoá nguyên đơn vị khi file mới nhất bên trong cũ hơn mốc.
 # Không xoá lẻ từng file, vì đơn vị còn đang dùng mà mất vài file thì hỏng cả dữ liệu.
 function Clear-OldUnits($cleaner, [string]$root, [datetime]$cutoff, [bool]$simulate) {
@@ -2310,6 +2575,11 @@ function Invoke-CleanItem($item, [bool]$simulate, [bool]$isAdmin) {
     # xoá node_modules có axios chỉ trên máy hostname KHÔNG chứa 'cullat' (máy cullat giữ nguyên); không đọc được hostname thì cũng bỏ qua
     if ($item.Key -eq 'node-modules-axios' -and (Test-CullatHost)) {
         $res.Status = 'bỏ qua - hostname chứa "cullat" (hoặc không đọc được hostname)'
+        return $res
+    }
+    # Out-Null: hàm này chỉ điền $res; đầu ra lạc (nếu có) sẽ làm Invoke-CleanItem trả về nhiều hơn 1 object
+    if ($item.Key -eq 'cullat-repos') {
+        Invoke-CleanCullatRepos $res $simulate | Out-Null
         return $res
     }
 
