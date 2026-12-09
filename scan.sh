@@ -31,16 +31,26 @@ Mornintor cho macOS: quét dung lượng ổ đĩa, so với lần quét trướ
 
 Dùng:  bash scan.sh [tuỳ chọn]
 
+MẶC ĐỊNH (không cần tuỳ chọn nào) script làm đủ 4 bước:
+  1. DỌN các mục mặc định (cache npm/Firefox/Homebrew, model AI của Chrome, temp cũ) và XOÁ LUÔN, KHÔNG HỎI;
+  2. quét ổ đĩa, so với lần trước, ghi report HTML;
+  3. UPLOAD report lên công cụ S3 Upload (ai có link đều xem được) và tạo trang QR;
+  4. MỞ report (và trang QR) bằng Chrome.
+Tắt từng bước bằng --no-clean, --no-upload, --no-open; muốn được hỏi y/N trước khi xoá thì dùng --ask.
+(--clean, --yes, --upload, --open vẫn dùng được nhưng là mặc định rồi.)
+
   --path THƯ_MỤC       Thư mục cần quét (dùng nhiều lần được). Mặc định: /Users, /Applications, /Library, /opt, /usr/local,
                        log và temp của hệ thống, và các thư mục tự tạo ở gốc ổ đĩa.
   --vs YYYY-MM-DD      Ngày snapshot cũ để so sánh. Mặc định: snapshot ngay trước hôm nay.
   --state-dir THƯ_MỤC  Nơi lưu snapshot và report. Mặc định: ~/Library/Application Support/Mornintor
   --out FILE           Đường dẫn file HTML xuất ra. Mặc định: <state-dir>/reports/<ngày>.html (kèm bản sao latest.html).
-  --open               Mở report bằng Chrome sau khi quét xong (không thấy Chrome thì dùng trình duyệt mặc định).
+  --open / --no-open   Mở report bằng Chrome sau khi quét xong (không thấy Chrome thì dùng trình duyệt mặc định). Mặc định: mở.
   --no-save            Không lưu snapshot (lần sau sẽ không có gì để so sánh). File HTML vẫn được ghi.
 
-  --clean              Dọn các thứ xoá được trước khi quét (xem --clean-items). Mặc định liệt kê dung lượng rồi hỏi xác nhận (y/N).
+  --clean / --no-clean Dọn các thứ xoá được trước khi quét (xem --clean-items). Mặc định: dọn và xoá luôn không hỏi.
                        Report và snapshot phản ánh trạng thái sau khi dọn; report có thêm mục "Đã dọn". Không cần sudo.
+                       --no-clean = chỉ quét, không xoá gì.
+  --ask                Liệt kê dung lượng từng mục rồi hỏi xác nhận (y/N) trước khi xoá (cần terminal).
   --clean-items LIST   Mục cần dọn, cách nhau dấu phẩy. Mặc định: temp,npm,chrome-model,firefox-cache,homebrew-cache.
                        Mục khác phải gọi tên (hoặc 'all' = tất cả):
                          devcache      cache Selenium/Puppeteer/Playwright/Cypress/node-gyp (lần chạy sau phải tải lại)
@@ -52,12 +62,14 @@ Dùng:  bash scan.sh [tuỳ chọn]
                          trash         Thùng rác (~/.Trash; Terminal cần Full Disk Access)
                        Chỉ xoá bên trong thư mục của chính bạn (~, $TMPDIR, /tmp), không động tới dữ liệu cá nhân.
   --older-than-days N  Với user-caches, user-logs: chỉ xoá thứ không được sửa trong từng đó ngày trở lên. Mặc định 30.
-  --dry-run            Chỉ đo và liệt kê dung lượng sẽ giải phóng, không xoá gì (dùng cùng --clean).
-  --yes                Không hỏi xác nhận (dùng cùng --clean, cho chạy không tương tác).
-  --no-scan            Chỉ dọn, bỏ qua bước quét ổ đĩa (nhanh). Report chỉ có mục "Đã dọn" (dùng cùng --clean).
+  --dry-run            Chỉ đo và liệt kê dung lượng sẽ giải phóng, không xoá gì. Kèm --dry-run thì mặc định KHÔNG upload và
+                       KHÔNG mở report (thêm --upload / --open nếu vẫn muốn).
+  --yes                Không hỏi xác nhận (đã là mặc định).
+  --no-scan            Chỉ dọn, bỏ qua bước quét ổ đĩa (nhanh). Report chỉ có mục "Đã dọn".
 
-  --upload             Sau khi quét xong, upload report HTML lên công cụ S3 Upload (--upload-url) rồi tạo trang QR của link
-                       để mở bằng điện thoại. Ai có link đều xem được report (có tên thư mục và file trên máy).
+  --upload / --no-upload
+                       Sau khi quét xong, upload report HTML lên công cụ S3 Upload (--upload-url) rồi tạo trang QR của link
+                       để mở bằng điện thoại. Ai có link đều xem được report (có tên thư mục và file trên máy). Mặc định: upload.
   --upload-url URL     Địa chỉ công cụ S3 Upload (POST <địa chỉ>/api/upload). Mặc định: https://s3-upload-tool.box.gravity.codes
 
   --show-min-mb N      Chỉ hiển thị thay đổi từ mức này trở lên (MB). Mặc định 50.
@@ -75,14 +87,18 @@ USAGE
 STATE_DIR=""
 OUT=""
 VS=""
-OPEN=0
+# mặc định: dọn (xoá luôn không hỏi) -> quét -> upload -> mở report. Tắt bằng --no-clean / --no-upload / --no-open, hỏi bằng --ask.
+OPEN=1
+OPEN_SET=0
 NO_SAVE=0
-CLEAN=0
+CLEAN=1
 CLEAN_ITEMS=""
 DRY_RUN=0
-YES=0
+YES=1
+ASK=0
 NO_SCAN=0
-UPLOAD=0
+UPLOAD=1
+UPLOAD_SET=0
 UPLOAD_URL="https://s3-upload-tool.box.gravity.codes"
 SHOW_MIN_MB=50
 KEEP_MIN_MB=1
@@ -104,13 +120,17 @@ set -- "${ARGS[@]}"
 while [ $# -gt 0 ]; do
     case "$1" in
         -h|--help) usage; exit 0 ;;
-        --open) OPEN=1; shift ;;
+        --open) OPEN=1; OPEN_SET=1; shift ;;
+        --no-open) OPEN=0; OPEN_SET=1; shift ;;
         --no-save) NO_SAVE=1; shift ;;
         --clean) CLEAN=1; shift ;;
+        --no-clean) CLEAN=0; shift ;;
         --dry-run) DRY_RUN=1; shift ;;
-        --yes) YES=1; shift ;;
+        --yes) YES=1; ASK=0; shift ;;
+        --ask) YES=0; ASK=1; shift ;;
         --no-scan) NO_SCAN=1; shift ;;
-        --upload) UPLOAD=1; shift ;;
+        --upload) UPLOAD=1; UPLOAD_SET=1; shift ;;
+        --no-upload) UPLOAD=0; UPLOAD_SET=1; shift ;;
         --path|--vs|--state-dir|--out|--clean-items|--upload-url|--show-min-mb|--keep-min-mb|--file-min-mb|--workers|--older-than-days)
             [ $# -ge 2 ] || die "Thiếu giá trị cho $1"
             case "$1" in
@@ -141,8 +161,13 @@ if [ -n "$WORKERS" ]; then is_uint "$WORKERS" && [ "$WORKERS" -ge 1 ] || die "--
 if [ -n "$VS" ]; then
     case "$VS" in [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ;; *) die "--vs phải có dạng YYYY-MM-DD" ;; esac
 fi
-if [ "$CLEAN" -eq 0 ] && { [ "$DRY_RUN" -eq 1 ] || [ "$YES" -eq 1 ] || [ "$NO_SCAN" -eq 1 ] || [ -n "$CLEAN_ITEMS" ]; }; then
-    die "--dry-run, --yes, --no-scan và --clean-items chỉ dùng cùng --clean."
+if [ "$CLEAN" -eq 0 ] && { [ "$DRY_RUN" -eq 1 ] || [ "$ASK" -eq 1 ] || [ "$NO_SCAN" -eq 1 ] || [ -n "$CLEAN_ITEMS" ]; }; then
+    die "--dry-run, --ask, --no-scan và --clean-items chỉ dùng khi có dọn dẹp (bỏ --no-clean)."
+fi
+# xem trước (--dry-run) thì mặc định không upload, không mở report
+if [ "$DRY_RUN" -eq 1 ]; then
+    [ "$UPLOAD_SET" -eq 1 ] || UPLOAD=0
+    [ "$OPEN_SET" -eq 1 ] || OPEN=0
 fi
 
 for p in "${SCAN_PATHS[@]}"; do
@@ -156,8 +181,8 @@ while [ "${HOME%/}" != "$HOME" ] && [ -n "${HOME%/}" ]; do HOME=${HOME%/}; done
 UID_NUM=$(id -u)
 HOME_PHYS=$(cd -P -- "$HOME" 2>/dev/null && pwd -P)
 if [ "$CLEAN" -eq 1 ]; then
-    [ "$UID_NUM" != "0" ] || die "Không chạy --clean bằng root. Chạy bằng tài khoản người dùng thường, không dùng sudo."
-    case "$HOME_PHYS" in /?*/?*) ;; *) die "\$HOME không hợp lệ cho --clean (cần dạng /Users/<tên>): $HOME" ;; esac
+    [ "$UID_NUM" != "0" ] || die "Không dọn dẹp bằng root. Chạy bằng tài khoản người dùng thường (không dùng sudo), hoặc thêm --no-clean để chỉ quét."
+    case "$HOME_PHYS" in /?*/?*) ;; *) die "\$HOME không hợp lệ để dọn dẹp (cần dạng /Users/<tên>): $HOME. Thêm --no-clean để chỉ quét." ;; esac
 fi
 [ -x /usr/bin/perl ] || die "Không thấy /usr/bin/perl (macOS thường có sẵn)."
 
@@ -2822,7 +2847,7 @@ run_clean() {
         fi
         if [ "$ans" = "?EOF" ]; then
             printf '\n' >&2
-            die "Không hỏi xác nhận được (chạy không tương tác). Thêm --yes để bỏ qua bước hỏi."
+            die "Không hỏi xác nhận được (chạy không tương tác). Bỏ --ask để xoá luôn không hỏi."
         fi
         case "$ans" in
             y|Y|yes|YES|Yes) ;;
@@ -2922,6 +2947,18 @@ RUN_TITLE_TIME=$(date '+%Y-%m-%d %H:%M')
 
 # tên mục dọn sai thì dừng ngay, trước mọi thao tác
 if [ "$CLEAN" -eq 1 ]; then resolve_clean_keys; fi
+
+# nói rõ các bước sẽ làm (mặc định có xoá và upload)
+STEPS=""
+if [ "$CLEAN" -eq 1 ]; then
+    if [ "$DRY_RUN" -eq 1 ]; then STEPS="đo thử dọn dẹp (không xoá)"
+    elif [ "$YES" -eq 1 ]; then STEPS="dọn dẹp (xoá luôn không hỏi)"
+    else STEPS="dọn dẹp (sẽ hỏi y/N)"; fi
+fi
+[ "$NO_SCAN" -eq 1 ] || STEPS="${STEPS:+$STEPS, }quét ổ đĩa"
+[ "$UPLOAD" -eq 0 ] || STEPS="${STEPS:+$STEPS, }upload report"
+[ "$OPEN" -eq 0 ] || STEPS="${STEPS:+$STEPS, }mở report"
+say "Mornintor: $STEPS. (tắt bớt bằng --no-clean --no-upload --no-open, xem --help)"
 
 if [ "$NO_SCAN" -eq 0 ]; then check_ioc; fi
 

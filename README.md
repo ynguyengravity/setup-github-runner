@@ -177,15 +177,17 @@ Cùng công cụ, viết lại cho macOS: quét dung lượng, so với lần qu
 
 ## Chạy (macOS)
 
-Đóng Chrome, Firefox và Xcode (nếu mở), mở Terminal rồi dán một lệnh duy nhất. Nó dọn các mục mặc định, quét, ghi report HTML, **upload report lên S3 Upload Tool** và mở bằng Chrome kèm **trang QR** của link:
+Đóng Chrome, Firefox và Xcode (nếu mở), mở Terminal rồi dán một lệnh duy nhất, **không cần thêm cờ nào**. Mặc định nó dọn các mục mặc định (**xoá luôn, không hỏi**), quét, ghi report HTML, **upload report lên S3 Upload Tool** và mở bằng Chrome kèm **trang QR** của link:
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/ynguyengravity/setup-github-runner/win-scan/scan.sh) --clean --yes --upload --open
+bash <(curl -fsSL https://raw.githubusercontent.com/ynguyengravity/setup-github-runner/win-scan/scan.sh)
 ```
 
 - Lệnh tải `scan.sh` từ link raw nên **repo phải để public**. Nếu repo chuyển private, link raw trả 404; khi đó dùng GitHub API với token chỉ đọc: `export GH_TOKEN=<fine-grained token, quyền Contents: Read trên repo này>` rồi thay phần `curl ...` bằng `curl -fsSL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.raw" "https://api.github.com/repos/ynguyengravity/setup-github-runner/contents/scan.sh?ref=win-scan"`, hoặc `gh api -H "Accept: application/vnd.github.raw" "repos/ynguyengravity/setup-github-runner/contents/scan.sh?ref=win-scan"` trên máy đã đăng nhập `gh`.
-- Lệnh có **`--yes`**: script **xoá luôn không hỏi** các mục dọn mặc định (cache npm, cache Firefox, cache tải về của Homebrew, model AI của Chrome, và mục con của `$TMPDIR`/`/tmp` mà cả cây không được sửa từ 3 ngày; xem *Dọn dẹp trên macOS*), rồi in bảng đã giải phóng bao nhiêu. Chỉ là cache/temp, không đụng dữ liệu cá nhân hay project. Muốn xem trước không xoá: thay `--clean --yes` bằng `--clean --dry-run --no-scan`; muốn được hỏi `y/N`: bỏ `--yes`; muốn dọn thêm (cache Selenium/Gradle/Xcode/trình duyệt, log, thùng rác): thêm `--clean-items` (xem bảng dưới).
-- Dạng `bash <(...)` giữ nguyên bàn phím cho script (cần khi script hỏi `y/N`). Đừng dùng `curl ... | bash` với `--clean` mà không có `--yes`.
+- **Mặc định là dọn + xoá luôn không hỏi + upload + mở report.** Script in một dòng nói rõ các bước ở đầu lần chạy. Các mục dọn mặc định: cache npm, cache Firefox, cache tải về của Homebrew, model AI của Chrome, và mục con của `$TMPDIR`/`/tmp` mà cả cây không được sửa từ 3 ngày (xem *Dọn dẹp trên macOS*); chỉ là cache/temp, không đụng dữ liệu cá nhân hay project. Sau khi dọn, script in bảng đã giải phóng bao nhiêu.
+- **Tắt bớt:** `--no-clean` (chỉ quét, không xoá gì), `--no-upload` (không gửi gì ra ngoài), `--no-open` (không mở trình duyệt); `--ask` để được hỏi `y/N` trước khi xoá; `--dry-run` (kèm `--no-scan` nếu muốn bỏ quét) chỉ đo dung lượng sẽ giải phóng, không xoá và mặc định không upload/mở. Dọn thêm (cache Selenium/Gradle/Xcode/trình duyệt, log, thùng rác): thêm `--clean-items` (xem bảng dưới). Các cờ cũ `--clean --yes --upload --open` vẫn dùng được nhưng đã là mặc định.
+- **Upload là mặc định:** report chứa đường dẫn thư mục và tên file trên máy và ai có link đều xem được. Máy nào không muốn gửi gì ra ngoài thì thêm `--no-upload`.
+- Dạng `bash <(...)` giữ nguyên bàn phím cho script (cần khi dùng `--ask`). Đừng dùng `curl ... | bash` với `--ask`.
 - Lần đầu macOS có thể hiện hộp thoại "Terminal muốn truy cập Desktop / Documents / Downloads ...": bấm **Cho phép**. Muốn đọc được nhiều hơn và không bị hỏi, cấp **Full Disk Access** cho Terminal (System Settings > Privacy & Security > Full Disk Access) rồi chạy lại. Thư mục bị chặn được liệt kê trong report ("không đọc được"). Chạy tự động mà không ai bấm hộp thoại thì lần quét có thể bị treo chờ.
 - Mục nào cần quyền mà Terminal chưa có (vd. model AI của Chrome khi chưa cấp Full Disk Access) được bỏ qua và ghi rõ "không đọc được" trong bảng đã dọn, không làm hỏng lần chạy.
 - Report mặc định ở `~/Library/Application Support/Mornintor/reports/<ngày>.html` (kèm `latest.html`), snapshot ở `.../data/<ngày>.tsv` (1 file/ngày, giữ 90 ngày). Lần sau tự so với snapshot gần nhất trước hôm nay.
@@ -195,17 +197,17 @@ bash <(curl -fsSL https://raw.githubusercontent.com/ynguyengravity/setup-github-
 |---|---|---|
 | `--path DIR` | Thư mục cần quét (dùng nhiều lần được) | `/Users`, `/Applications`, `/Library`, `/System/Library/AssetsV2` (runtime Simulator iOS, model Apple Intelligence: thường chục GB), `/opt`, `/usr/local`, `/private/var/log`, `/private/var/folders`, `/private/tmp`, `/private/var/tmp`, `/cores`, và các thư mục tự tạo ở gốc ổ (vd. `/actions-runner`) |
 | `--out FILE` | Đường dẫn file HTML | `<state-dir>/reports/<ngày>.html` |
-| `--open` | Mở report bằng Chrome (không có Chrome thì trình duyệt mặc định) | tắt |
+| `--open` / `--no-open` | Mở report bằng Chrome (không có Chrome thì trình duyệt mặc định) | mở |
 | `--vs YYYY-MM-DD` | Ngày snapshot cũ để so sánh | snapshot ngay trước hôm nay |
 | `--state-dir DIR` | Nơi lưu snapshot + report | `~/Library/Application Support/Mornintor` |
 | `--no-save` | Không lưu snapshot (HTML vẫn ghi) | tắt |
-| `--clean` | Dọn các thứ xoá được trước khi quét | tắt |
+| `--clean` / `--no-clean` | Dọn các thứ xoá được trước khi quét (xoá luôn không hỏi). `--no-clean` = chỉ quét | dọn |
 | `--clean-items LIST` | Mục cần dọn, cách nhau dấu phẩy, hoặc `all` | `temp,npm,chrome-model,firefox-cache,homebrew-cache` |
 | `--older-than-days N` | Với `user-caches`, `user-logs`: chỉ xoá file không sửa từ N ngày | 30 |
-| `--dry-run` | Chỉ đo, không xoá (cùng `--clean`) | tắt |
-| `--yes` | Không hỏi xác nhận (cùng `--clean`) | tắt |
-| `--no-scan` | Chỉ dọn, bỏ qua bước quét (cùng `--clean`) | tắt |
-| `--upload` | Upload report lên S3 Upload Tool rồi tạo trang QR (xem *Dữ liệu và quyền riêng tư*) | tắt |
+| `--dry-run` | Chỉ đo, không xoá; kèm theo thì mặc định không upload/mở | tắt |
+| `--ask` | Liệt kê từng mục rồi hỏi `y/N` trước khi xoá (cần terminal). `--yes` = không hỏi, đã là mặc định | không hỏi |
+| `--no-scan` | Chỉ dọn, bỏ qua bước quét | tắt |
+| `--upload` / `--no-upload` | Upload report lên S3 Upload Tool rồi tạo trang QR (xem *Dữ liệu và quyền riêng tư*) | upload |
 | `--upload-url URL` | Địa chỉ công cụ upload (`POST <địa chỉ>/api/upload`) | `https://s3-upload-tool.box.gravity.codes` |
 | `--show-min-mb N` / `--keep-min-mb N` / `--file-min-mb N` | Ngưỡng hiện thay đổi / lưu thư mục / ghi từng file lớn (MB) | 50 / 1 / 20 |
 | `--workers N` | Số tiến trình quét song song | số lõi CPU (4 đến 8) |
@@ -229,7 +231,7 @@ Chỉ xoá **bên trong thư mục của chính bạn** (`~`, `$TMPDIR`, `/tmp`)
 | `user-logs` | File trong `~/Library/Logs` (kể cả báo cáo crash) không được sửa từ `--older-than-days` ngày | gọi tên |
 | `trash` | `~/.Trash` (Terminal cần Full Disk Access, nếu không báo "không đọc được") | gọi tên |
 
-Mặc định liệt kê dung lượng từng mục rồi hỏi `y/N`; chạy không tương tác phải thêm `--yes`. Dọn trước, quét sau, nên report và snapshot phản ánh trạng thái sau khi dọn và có mục **Đã dọn**. Không có mục cần `sudo` (vd. `/Library/Caches`, `/private/var/log`): các mục đó chỉ xuất hiện trong tab **Gợi ý dọn** để bạn tự xử lý. Bản macOS **không** có các mục dành riêng cho máy Windows của Gravity (`node-modules-axios`, `cullat-repos`, `zap-sessions`, `screamingfrog`, `node-modules-old`).
+Mặc định xoá luôn không hỏi (`--ask` để liệt kê rồi hỏi `y/N`, `--no-clean` để không xoá). Dọn trước, quét sau, nên report và snapshot phản ánh trạng thái sau khi dọn và có mục **Đã dọn**. Không có mục cần `sudo` (vd. `/Library/Caches`, `/private/var/log`): các mục đó chỉ xuất hiện trong tab **Gợi ý dọn** để bạn tự xử lý. Bản macOS **không** có các mục dành riêng cho máy Windows của Gravity (`node-modules-axios`, `cullat-repos`, `zap-sessions`, `screamingfrog`, `node-modules-old`).
 
 ## Kiểm tra axios trên macOS
 
@@ -266,4 +268,4 @@ Các nguồn không nêu cơ chế duy trì (LaunchAgent/LaunchDaemon) trên mac
 
 ✅ **Review độc lập** (một agent đọc toàn bộ script và chạy các ca thử trên `$HOME` giả) tìm ra và đã sửa: `temp`/`user-caches` từng xoá lẻ file trong cây đang dùng, dọn dẹp đi qua mount point, symlink ở cấp giữa thoát được ra ngoài `$HOME`, tên thư mục có xuống dòng, tên mục dọn sai không dừng script, hard link bị tính nhiều lần giữa các tiến trình, quét lỗi nhưng report trông như đầy đủ, `HOME=//`, Maven trong `build-cache`, vài gợi ý "xoá được" quá rộng trong tab Gợi ý dọn. Mỗi ca đã được chạy lại để xác nhận.
 
-⚠️ **Chưa kiểm chứng:** Mac Intel và macOS cũ hơn; máy đã cấp Full Disk Access (máy QC ở trên có 128 thư mục trong `~/Library` bị chặn, nhiều khả năng do chưa cấp); các hộp thoại TCC lần đầu; `--clean` chạy thật trên `$HOME` thật (mới thử trên `$HOME` giả); mục `trash` khi thiếu Full Disk Access; `--open` thật (chỉ thử với lệnh `open` giả); chạy qua `curl | bash`. Lần đầu dùng `--clean` trên máy mới hãy thêm `--dry-run --no-scan` để xem trước.
+⚠️ **Chưa kiểm chứng:** Mac Intel và macOS cũ hơn; máy đã cấp Full Disk Access (máy QC ở trên có 128 thư mục trong `~/Library` bị chặn, nhiều khả năng do chưa cấp); các hộp thoại TCC lần đầu; `--clean` chạy thật trên `$HOME` thật (mới thử trên `$HOME` giả); mục `trash` khi thiếu Full Disk Access; `--open` thật (chỉ thử với lệnh `open` giả); chạy qua `curl | bash`. Vì mặc định là xoá luôn, lần đầu trên máy mới hãy chạy trước `--dry-run --no-scan` để xem trước.
