@@ -7,16 +7,18 @@ Chỉ cần Windows PowerShell 5.1 (có sẵn trên Windows 10/11/Server) hoặc
 
 ## Chạy
 
-Mở PowerShell bằng quyền Administrator (để đọc được nhiều thư mục hơn), đóng Chrome/Edge/Firefox và dừng job Selenium/Puppeteer, rồi dán một lệnh duy nhất. Nó dọn, quét, ghi report HTML, **upload report lên S3 Upload Tool** và mở bằng Chrome kèm **trang QR** của link:
+Mở PowerShell bằng quyền Administrator (để đọc được nhiều thư mục hơn), đóng Chrome/Edge/Firefox, ZAP, Screaming Frog và dừng job Selenium/Puppeteer, rồi dán một lệnh duy nhất. Nó dọn, quét, ghi report HTML, **upload report lên S3 Upload Tool** và mở bằng Chrome kèm **trang QR** của link:
 
 ```powershell
-[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072; & ([scriptblock]::Create((irm https://raw.githubusercontent.com/ynguyengravity/setup-github-runner/win-scan/scan.ps1))) -Clean -Yes -Upload -Open
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072; & ([scriptblock]::Create((irm https://raw.githubusercontent.com/ynguyengravity/setup-github-runner/win-scan/scan.ps1))) -Clean -Upload -Open -CleanItems temp,npm,chrome-model,firefox-cache,wu,hibernate,zap-sessions,screamingfrog
 ```
 
+- Lệnh **không có `-Yes`**: script đo dung lượng từng mục, liệt kê, rồi hỏi `y/N` trước khi xoá. Xem số rồi mới gõ `y`.
+- Các mục dọn: Temp (file cũ hơn 1 ngày), cache npm, model AI của Chrome, cache Firefox, cache Windows Update, tắt Hibernate (xoá `hiberfil.sys`), session ZAP và dữ liệu crawl Screaming Frog cũ hơn 30 ngày. Hai mục cuối là **dữ liệu người dùng, xoá rồi không lấy lại được**: xác nhận với chủ máy trước khi gõ `y`, hoặc bỏ chúng khỏi danh sách `-CleanItems`.
 - Thứ tự: dọn trước, quét sau, nên report và snapshot phản ánh trạng thái sau khi dọn; report có mục **Đã dọn** và tự so với snapshot gần nhất trước hôm nay.
 - Phần đầu bật TLS 1.2 (cần cho Windows cũ, vô hại với Windows mới). Dạng `& ([scriptblock]::Create(...))` cho phép truyền tham số và không làm bẩn session.
 - Sau khi upload xong, script in link và mở thêm một tab chứa **mã QR của link**: quét bằng điện thoại để xem report. Link được lưu cạnh report trong `qr-<ngày>_<giờ>.html`.
-- Muốn đổi hành vi, thêm hoặc bớt tham số ở cuối lệnh theo bảng dưới (ví dụ bỏ `-Yes` để được hỏi `y/N` trước khi xoá, bỏ `-Upload` để không gửi gì ra ngoài).
+- Muốn đổi hành vi, thêm hoặc bớt tham số ở cuối lệnh theo bảng dưới (ví dụ thêm `-Yes` để không bị hỏi, bỏ `-Upload` để không gửi gì ra ngoài, đổi mốc ngày của dữ liệu cũ bằng `-OlderThanDays 90`).
 - GitHub cache link raw khoảng 5 phút sau mỗi lần push. Muốn cố định một phiên bản, thay `win-scan` trong link bằng mã commit đầy đủ.
 
 | Tham số | Ý nghĩa | Mặc định |
