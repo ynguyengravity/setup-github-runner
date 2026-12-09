@@ -1011,7 +1011,7 @@ var axRows = AX.items.map(function (r) {
   var rest = i >= 0 ? p.slice(i + 14) : '';
   var restLow = rest.toLowerCase(), nested = restLow.indexOf('/node_modules/') >= 0;
   return { kind: r[0], path: p, lc: low, ver: r[2], proj: i >= 0 ? p.slice(0, i) : p, nested: nested,
-    host: nested ? rest.slice(0, restLow.lastIndexOf('/node_modules/')) : '', st: axStatus(r[0], r[2]) };
+    host: nested ? rest.slice(0, restLow.lastIndexOf('/node_modules/')) : '', st: axStatus(r[0], r[2]), removed: r[3] === 'removed' };
 });
 var axBadCount = axRows.filter(function (r) { return r.st === 'bad'; }).length;
 var axAlert = axBadCount > 0 || AX.ioc.length > 0;
@@ -1630,7 +1630,7 @@ function axCsvText() {
   function q(v) { return '"' + String(v).replace(/"/g, '""') + '"'; }
   var out = ['Máy,Phiên bản axios,Trạng thái,Đường dẫn tới axios,Trực tiếp / lồng'];
   axRows.slice().sort(axCmp).forEach(function (r) {
-    out.push([q(D.machine || ''), q(r.ver || (r.kind === 'axios' ? '?' : 'plain-crypto-js')), q(AXLBL[r.st]), q(win(r.path)), q(r.nested ? 'lồng trong ' + win(r.host) : 'trực tiếp')].join(','));
+    out.push([q(D.machine || ''), q(r.ver || (r.kind === 'axios' ? '?' : 'plain-crypto-js')), q(AXLBL[r.st]), q(win(r.path)), q((r.nested ? 'lồng trong ' + win(r.host) : 'trực tiếp') + (r.removed ? ' (node_modules đã xoá lúc dọn)' : ''))].join(','));
   });
   return out.join('\r\n');
 }
@@ -1676,7 +1676,7 @@ function renderAxios() {
   s += '<table><thead><tr><th>Trạng thái</th><th>Phiên bản</th><th>Đường dẫn tới axios</th></tr></thead><tbody>';
   list.slice(0, S.acap).forEach(function (r) {
     s += '<tr><td><span class="tag ' + AXCLS[r.st] + '">' + AXLBL[r.st] + '</span></td><td><code>' + esc(r.ver || (r.kind === 'axios' ? '?' : 'plain-crypto-js')) + '</code></td><td class="p">' + esc(win(r.path)) +
-      (r.kind !== 'axios' ? ' <span class="hint">(thư mục package độc)</span>' : r.nested ? ' <span class="hint">lồng trong ' + esc(win(r.host)) + ' (cần overrides hoặc nâng package cha)</span>' : '') + '</td></tr>';
+      (r.kind !== 'axios' ? ' <span class="hint">(thư mục package độc)</span>' : r.nested ? ' <span class="hint">lồng trong ' + esc(win(r.host)) + ' (cần overrides hoặc nâng package cha)</span>' : '') + (r.removed ? ' <span class="hint">(node_modules đã bị xoá lúc dọn; thông tin đọc trước khi xoá)</span>' : '') + '</td></tr>';
   });
   s += '</tbody></table>';
   if (list.length > S.acap) s += '<div class="more">Còn ' + fmtN(list.length - S.acap) + ' dòng nữa. <button data-axmore="1">Hiện thêm 500</button></div>';
@@ -1943,7 +1943,9 @@ function Build-Report($new, $old, $cr) {
     $J.Add('"files":[' + ($fileRows -join ',') + ']')
     $pkRows = New-Object 'System.Collections.Generic.List[string]'
     foreach ($pk in $new.Packages) {
-        $pkRows.Add('[' + (ConvertTo-JsStr $pk[0]) + ',' + (ConvertTo-JsPath $pk[1]) + ',' + (ConvertTo-JsStr $pk[2]) + ']')
+        $removedMark = ''
+        if ($pk.Count -gt 3) { $removedMark = ',' + (ConvertTo-JsStr $pk[3]) }
+        $pkRows.Add('[' + (ConvertTo-JsStr $pk[0]) + ',' + (ConvertTo-JsPath $pk[1]) + ',' + (ConvertTo-JsStr $pk[2]) + $removedMark + ']')
     }
     $J.Add('"axios":{"items":[' + ($pkRows -join ',') + '],"ioc":[' + ((@($new.AxiosIoc) | ForEach-Object { ConvertTo-JsStr $_ }) -join ',') + '],"drives":[' + ((@($new.PkgDrives) | ForEach-Object { ConvertTo-JsStr $_ }) -join ',') + '],"bad":[' + ((@($AxiosBad) | ForEach-Object { ConvertTo-JsStr $_ }) -join ',') + '],"latest":{"1":' + (ConvertTo-JsStr $AxiosLatest['1']) + ',"0":' + (ConvertTo-JsStr $AxiosLatest['0']) + '},"minSafe":{"1":' + (ConvertTo-JsStr $AxiosMinSafe['1']) + ',"0":' + (ConvertTo-JsStr $AxiosMinSafe['0']) + '}}')
     $J.Add('"ext":[' + ($extRows -join ',') + ']')
@@ -2104,36 +2106,50 @@ function Get-ProjectNewest([string]$proj) {
     return $newest
 }
 
-# Tìm node_modules của project KHÔNG hoạt động từ trước $cutoff. Chỉ chọn khi tất cả cùng đúng:
-#  - project có package.json VÀ lockfile (npm ci mới cài lại được);
-#  - không file nào trong project (code, config, build, git) được sửa từ mốc đó, kể cả thư mục node_modules;
-#  - không có tiến trình nào đang chạy với đường dẫn project trong dòng lệnh;
-#  - node_modules là thư mục thật (không phải junction/symlink) và không nằm trong app Electron (resources\app).
-# Chỉ tìm trong thư mục của user và các ổ cố định khác; không đi vào node_modules, thư mục bắt đầu bằng '.', AppData,
-# runner CI, symlink/junction. Thư mục runner CI ở gốc ổ C: không bị đụng tới. Lỗi ở bất kỳ ứng viên nào thì bỏ qua ứng viên đó.
-function Find-OldNodeModules([datetime]$cutoff) {
+# Dòng lệnh của mọi tiến trình đang chạy (chuẩn hoá '/' thành '\'). Không đọc được (WMI hỏng/bị chặn) thì đặt $state.CimFailed:
+# người gọi PHẢI dừng, không được coi như "không có tiến trình nào".
+function Get-ProcessCommandLines($state) {
+    try {
+        return @(Get-CimInstance -ClassName Win32_Process -ErrorAction Stop | ForEach-Object { $_.CommandLine } | Where-Object { $_ } | ForEach-Object { $_.Replace('/', '\') })
+    } catch {
+        $state.CimFailed = $true
+        return @()
+    }
+}
+
+function Test-ProjectBusy([string]$projDir, [string[]]$cmdLines) {
+    foreach ($pl in $cmdLines) {
+        if ($pl.IndexOf($projDir, [StringComparison]::OrdinalIgnoreCase) -ge 0) { return $true }
+    }
+    return $false
+}
+
+# Các node_modules cấp project ở thư mục của user và các ổ cố định khác (NTFS/ReFS), đã qua chốt chặn chung:
+# project có package.json cạnh node_modules; node_modules là thư mục thật (không junction/symlink) và không nằm trong app Electron (resources\app);
+# không đi vào node_modules, thư mục bắt đầu bằng '.', AppData, Program Files, thư mục runner CI (tên actions-runner*/runner*, hoặc có file .runner),
+# thư mục "extensions", symlink/junction. Thư mục của user được duyệt trước; mỗi lần duyệt tối đa 1.000.000 thư mục (chạm trần thì cảnh báo).
+function Get-NodeModulesCandidates {
     $roots = @($HomeDir)
     $sys = $env:SystemDrive + '\'
     foreach ($drv in [IO.DriveInfo]::GetDrives()) {
-        if ($drv.DriveType -eq [IO.DriveType]::Fixed -and $drv.IsReady -and ($drv.Name -ne $sys)) { $roots += $drv.Name }
+        if ($drv.DriveType -eq [IO.DriveType]::Fixed -and $drv.IsReady -and ($drv.Name -ne $sys) -and ($drv.DriveFormat -eq 'NTFS' -or $drv.DriveFormat -eq 'ReFS')) { $roots += $drv.Name }
     }
     $skip = @('AppData', '$Recycle.Bin', 'System Volume Information', 'Windows', 'Program Files', 'Program Files (x86)', 'ProgramData',
               'scoop', 'inetpub', 'actions-runner', '_work', '_actions', '_tool', 'hostedtoolcache', 'WindowsApps', 'MSOCache',
-              'Recovery', 'PerfLogs', 'Config.Msi', 'conda', 'miniconda3', 'anaconda3')
-    $busy = @()
-    try {
-        $busy = @(Get-CimInstance -ClassName Win32_Process -ErrorAction Stop | ForEach-Object { $_.CommandLine } | Where-Object { $_ })
-    } catch { }
+              'Recovery', 'PerfLogs', 'Config.Msi', 'conda', 'miniconda3', 'anaconda3', 'extensions')
+    $skipLike = @('actions-runner*', 'runner*')
     $found = New-Object 'System.Collections.Generic.List[string]'
     $seen = New-Object 'System.Collections.Generic.HashSet[string]' -ArgumentList ([StringComparer]::OrdinalIgnoreCase)
     $stack = New-Object 'System.Collections.Generic.Stack[string]'
-    foreach ($r in $roots) {
+    for ($i = $roots.Count - 1; $i -ge 0; $i--) {
+        $r = $roots[$i]
         if ($r -and [IO.Directory]::Exists($r) -and $seen.Add($r)) { $stack.Push($r) }
     }
     $visited = 0
-    while ($stack.Count -gt 0 -and $visited -lt 400000) {
+    while ($stack.Count -gt 0 -and $visited -lt 1000000) {
         $cur = $stack.Pop()
         $visited++
+        if ([IO.File]::Exists((Join-Path $cur '.runner'))) { continue }
         $subs = $null
         try { $subs = [IO.Directory]::GetDirectories($cur) } catch { continue }
         foreach ($sub in $subs) {
@@ -2143,29 +2159,47 @@ function Find-OldNodeModules([datetime]$cutoff) {
                     if (([IO.File]::GetAttributes($sub) -band [IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
                     if ($sub.IndexOf('\resources\app', [StringComparison]::OrdinalIgnoreCase) -ge 0) { continue }
                     if (-not [IO.File]::Exists((Join-Path $cur 'package.json'))) { continue }
-                    $hasLock = $false
-                    foreach ($lf in @('package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock', 'pnpm-lock.yaml')) {
-                        if ([IO.File]::Exists((Join-Path $cur $lf))) { $hasLock = $true }
-                    }
-                    if (-not $hasLock) { continue }
-                    $running = $false
-                    foreach ($pl in $busy) {
-                        if ($pl.IndexOf($cur, [StringComparison]::OrdinalIgnoreCase) -ge 0) { $running = $true; break }
-                    }
-                    if ($running) { continue }
-                    $newest = Get-ProjectNewest $cur
-                    $t = [IO.Directory]::GetLastWriteTime($sub)
-                    if ($t -gt $newest) { $newest = $t }
-                    if ($newest -lt $cutoff) { $found.Add($sub) }
+                    $found.Add($sub)
                 } catch { }
                 continue
             }
             if ($name.StartsWith('.') -or ($skip -contains $name)) { continue }
+            $skipThis = $false
+            foreach ($pat in $skipLike) { if ($name -like $pat) { $skipThis = $true } }
+            if ($skipThis) { continue }
             try {
                 if (([IO.File]::GetAttributes($sub) -band [IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
             } catch { continue }
             if ($seen.Add($sub)) { $stack.Push($sub) }
         }
+    }
+    if ($stack.Count -gt 0) { Write-Warning 'Dừng tìm node_modules vì quá nhiều thư mục (ổ rất lớn); phần chưa duyệt không bị đụng tới.' }
+    return @($found)
+}
+
+# node_modules của project KHÔNG hoạt động từ trước $cutoff. Chỉ chọn khi tất cả cùng đúng:
+#  - project có lockfile (npm ci mới cài lại được);
+#  - không file nào trong project (code, config, build, git) và thư mục node_modules được sửa từ mốc đó;
+#  - không có tiến trình nào đang chạy với đường dẫn project trong dòng lệnh.
+# Không đọc được danh sách tiến trình thì không chọn gì ($state.CimFailed). Lỗi ở một ứng viên thì bỏ qua ứng viên đó.
+function Find-OldNodeModules([datetime]$cutoff, $state) {
+    $cmd = @(Get-ProcessCommandLines $state)
+    if ($state.CimFailed) { return @() }
+    $found = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($nm in @(Get-NodeModulesCandidates)) {
+        try {
+            $cur = [IO.Path]::GetDirectoryName($nm)
+            $hasLock = $false
+            foreach ($lf in @('package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock', 'pnpm-lock.yaml')) {
+                if ([IO.File]::Exists((Join-Path $cur $lf))) { $hasLock = $true }
+            }
+            if (-not $hasLock) { continue }
+            if (Test-ProjectBusy $cur $cmd) { $state.Busy++; continue }
+            $newest = Get-ProjectNewest $cur
+            $t = [IO.Directory]::GetLastWriteTime($nm)
+            if ($t -gt $newest) { $newest = $t }
+            if ($newest -lt $cutoff) { $found.Add($nm) }
+        } catch { }
     }
     return @($found)
 }
@@ -2187,60 +2221,70 @@ function Test-NodeModulesHasAxios([string]$nm) {
     return $false
 }
 
-# Tìm node_modules (cấp project) có axios, để xoá TRỌN. Không cần lockfile hay tuổi project (theo yêu cầu), nhưng vẫn giữ các chốt chặn:
-# project phải có package.json cạnh node_modules; node_modules không phải junction/symlink và không nằm trong app Electron (resources\app);
-# bỏ qua project đang có tiến trình chạy với đường dẫn project (xoá giữa chừng sẽ làm hỏng nửa chừng) và đếm vào $state.Busy.
-# Chỉ tìm trong thư mục của user và các ổ cố định khác; không đi vào node_modules, thư mục bắt đầu bằng '.', AppData, runner CI.
+# node_modules (cấp project) có axios, để xoá TRỌN. Không cần lockfile hay tuổi project (theo yêu cầu chủ máy); các chốt chặn chung nằm ở
+# Get-NodeModulesCandidates. Bỏ qua project đang có tiến trình chạy với đường dẫn project (đếm vào $state.Busy); không đọc được danh sách
+# tiến trình thì không chọn gì ($state.CimFailed).
 function Find-AxiosNodeModules($state) {
-    $roots = @($HomeDir)
-    $sys = $env:SystemDrive + '\'
-    foreach ($drv in [IO.DriveInfo]::GetDrives()) {
-        if ($drv.DriveType -eq [IO.DriveType]::Fixed -and $drv.IsReady -and ($drv.Name -ne $sys)) { $roots += $drv.Name }
-    }
-    $skip = @('AppData', '$Recycle.Bin', 'System Volume Information', 'Windows', 'Program Files', 'Program Files (x86)', 'ProgramData',
-              'scoop', 'inetpub', 'actions-runner', '_work', '_actions', '_tool', 'hostedtoolcache', 'WindowsApps', 'MSOCache',
-              'Recovery', 'PerfLogs', 'Config.Msi', 'conda', 'miniconda3', 'anaconda3')
-    $busy = @()
-    try {
-        $busy = @(Get-CimInstance -ClassName Win32_Process -ErrorAction Stop | ForEach-Object { $_.CommandLine } | Where-Object { $_ })
-    } catch { }
+    $cmd = @(Get-ProcessCommandLines $state)
+    if ($state.CimFailed) { return @() }
     $found = New-Object 'System.Collections.Generic.List[string]'
-    $seen = New-Object 'System.Collections.Generic.HashSet[string]' -ArgumentList ([StringComparer]::OrdinalIgnoreCase)
-    $stack = New-Object 'System.Collections.Generic.Stack[string]'
-    foreach ($r in $roots) {
-        if ($r -and [IO.Directory]::Exists($r) -and $seen.Add($r)) { $stack.Push($r) }
-    }
-    $visited = 0
-    while ($stack.Count -gt 0 -and $visited -lt 400000) {
-        $cur = $stack.Pop()
-        $visited++
-        $subs = $null
-        try { $subs = [IO.Directory]::GetDirectories($cur) } catch { continue }
-        foreach ($sub in $subs) {
-            $name = [IO.Path]::GetFileName($sub)
-            if ($name -eq 'node_modules') {
-                try {
-                    if (([IO.File]::GetAttributes($sub) -band [IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
-                    if ($sub.IndexOf('\resources\app', [StringComparison]::OrdinalIgnoreCase) -ge 0) { continue }
-                    if (-not [IO.File]::Exists((Join-Path $cur 'package.json'))) { continue }
-                    if (-not (Test-NodeModulesHasAxios $sub)) { continue }
-                    $running = $false
-                    foreach ($pl in $busy) {
-                        if ($pl.IndexOf($cur, [StringComparison]::OrdinalIgnoreCase) -ge 0) { $running = $true; break }
-                    }
-                    if ($running) { $state.Busy++; continue }
-                    $found.Add($sub)
-                } catch { }
-                continue
-            }
-            if ($name.StartsWith('.') -or ($skip -contains $name)) { continue }
-            try {
-                if (([IO.File]::GetAttributes($sub) -band [IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
-            } catch { continue }
-            if ($seen.Add($sub)) { $stack.Push($sub) }
-        }
+    foreach ($nm in @(Get-NodeModulesCandidates)) {
+        try {
+            if (-not (Test-NodeModulesHasAxios $nm)) { continue }
+            if (Test-ProjectBusy ([IO.Path]::GetDirectoryName($nm)) $cmd) { $state.Busy++; continue }
+            $found.Add($nm)
+        } catch { }
     }
     return @($found)
+}
+
+# Bằng chứng axios/plain-crypto-js của một node_modules, đọc TRƯỚC khi xoá để report không mất dấu: phiên bản axios (trực tiếp và lồng một cấp),
+# thư mục plain-crypto-js, và lockfile của project có nhắc plain-crypto-js hay không.
+function Get-AxiosEvidence([string]$nm) {
+    $pk = New-Object 'System.Collections.Generic.List[object]'
+    $ioc = New-Object 'System.Collections.Generic.List[string]'
+    try {
+        $dirs = New-Object 'System.Collections.Generic.List[string]'
+        $dirs.Add($nm + '\axios')
+        foreach ($pkg in [IO.Directory]::GetDirectories($nm)) {
+            if ([IO.Path]::GetFileName($pkg).StartsWith('@')) {
+                foreach ($sp in [IO.Directory]::GetDirectories($pkg)) { $dirs.Add($sp + '\node_modules\axios') }
+            } else {
+                $dirs.Add($pkg + '\node_modules\axios')
+            }
+        }
+        foreach ($d in $dirs) {
+            $f = $d + '\package.json'
+            if (-not [IO.File]::Exists($f)) { continue }
+            $v = ''
+            $m = [regex]::Match([IO.File]::ReadAllText($f), '"version"\s*:\s*"(\d[^"]*)"')
+            if ($m.Success) { $v = $m.Groups[1].Value }
+            $pk.Add([string[]]@('axios', $d, $v, 'removed'))
+        }
+        if ([IO.Directory]::Exists($nm + '\plain-crypto-js')) { $pk.Add([string[]]@('plain-crypto-js', $nm + '\plain-crypto-js', '', 'removed')) }
+        $proj = [IO.Path]::GetDirectoryName($nm)
+        foreach ($lf in @('package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock', 'pnpm-lock.yaml')) {
+            $lp = Join-Path $proj $lf
+            if ([IO.File]::Exists($lp) -and ([IO.File]::ReadAllText($lp).IndexOf('plain-crypto-js', [StringComparison]::OrdinalIgnoreCase) -ge 0)) {
+                $ioc.Add('Lockfile nhắc plain-crypto-js: ' + $lp)
+            }
+        }
+    } catch { }
+    return [pscustomobject]@{ Packages = $pk; Ioc = $ioc }
+}
+
+# Máy cullat? Kiểm tra cả COMPUTERNAME (bị cắt 15 ký tự), MachineName và tên DNS. Không đọc được tên nào thì coi như máy cullat (không xoá).
+function Test-CullatHost {
+    $names = @($env:COMPUTERNAME, [Environment]::MachineName)
+    try { $names += [Net.Dns]::GetHostName() } catch { }
+    $any = $false
+    foreach ($n in $names) {
+        if ($n) {
+            $any = $true
+            if ($n -match 'cullat') { return $true }
+        }
+    }
+    return (-not $any)
 }
 
 # Mỗi thư mục con của $root là một "đơn vị" (vd. một lần crawl): chỉ xoá nguyên đơn vị khi file mới nhất bên trong cũ hơn mốc.
@@ -2258,13 +2302,13 @@ function Clear-OldUnits($cleaner, [string]$root, [datetime]$cutoff, [bool]$simul
 
 # $simulate: chỉ đo, không xoá gì. Luôn trả về đúng 1 object.
 function Invoke-CleanItem($item, [bool]$simulate, [bool]$isAdmin) {
-    $res = [pscustomobject]@{ Key = $item.Key; Name = $item.Name; Bytes = 0L; Files = 0L; Failed = 0L; Status = '' }
+    $res = [pscustomobject]@{ Key = $item.Key; Name = $item.Name; Bytes = 0L; Files = 0L; Failed = 0L; Status = ''; Axios = (New-Object 'System.Collections.Generic.List[object]'); AxiosIoc = (New-Object 'System.Collections.Generic.List[string]') }
     if ($item.Admin -and -not $isAdmin) {
         $res.Status = 'bỏ qua - cần chạy PowerShell bằng quyền Administrator'
         return $res
     }
     # xoá node_modules có axios chỉ trên máy hostname KHÔNG chứa 'cullat' (máy cullat giữ nguyên); không đọc được hostname thì cũng bỏ qua
-    if ($item.Key -eq 'node-modules-axios' -and (-not $env:COMPUTERNAME -or $env:COMPUTERNAME -match 'cullat')) {
+    if ($item.Key -eq 'node-modules-axios' -and (Test-CullatHost)) {
         $res.Status = 'bỏ qua - hostname chứa "cullat" (hoặc không đọc được hostname)'
         return $res
     }
@@ -2294,7 +2338,7 @@ function Invoke-CleanItem($item, [bool]$simulate, [bool]$isAdmin) {
     $nmDays = [math]::Max($OlderThanDays, 90)
     if ($item.Key -eq 'node-modules-old') { $cutoff = (Get-Date).AddDays(-$nmDays) }
     $isNm = ($item.Key -eq 'node-modules-old' -or $item.Key -eq 'node-modules-axios')
-    $busyState = @{ Busy = 0 }
+    $busyState = @{ Busy = 0; CimFailed = $false }
     # node_modules được chọn rồi xoá TRỌN: không để Cleaner giữ lại vài file mới (sẽ để lại node_modules hỏng một nửa)
     if ($isNm) {
         $cleaner = $CleanerType::new($simulate, [DateTime]::MaxValue)
@@ -2310,7 +2354,7 @@ function Invoke-CleanItem($item, [bool]$simulate, [bool]$isAdmin) {
     }
     try {
         if ($item.Key -eq 'node-modules-old') {
-            $targets = @(Find-OldNodeModules $cutoff)
+            $targets = @(Find-OldNodeModules $cutoff $busyState)
         } elseif ($item.Key -eq 'node-modules-axios') {
             $targets = @(Find-AxiosNodeModules $busyState)
         } else {
@@ -2334,9 +2378,22 @@ function Invoke-CleanItem($item, [bool]$simulate, [bool]$isAdmin) {
                 } elseif ($isNm) {
                     # chốt chặn lần hai: không bao giờ đi vào symlink/junction
                     if (([IO.File]::GetAttributes($t) -band [IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
+                    if (-not $simulate) {
+                        # chụp lại danh sách tiến trình ngay trước khi xoá (tiến trình có thể khởi động trong lúc tìm kiếm)
+                        $cmdNow = @(Get-ProcessCommandLines $busyState)
+                        if ($busyState.CimFailed) { continue }
+                        if (Test-ProjectBusy ([IO.Path]::GetDirectoryName($t)) $cmdNow) { $busyState.Busy++; continue }
+                    }
+                    # bằng chứng axios đọc TRƯỚC khi xoá để report không mất dấu bản độc
+                    if ($item.Key -eq 'node-modules-axios') {
+                        $ev = Get-AxiosEvidence $t
+                        foreach ($pe in $ev.Packages) { $res.Axios.Add($pe) }
+                        foreach ($qe in $ev.Ioc) { $res.AxiosIoc.Add($qe) }
+                    }
                     $before = $cleaner.Bytes
                     $cleaner.Run($t)
-                    if ($simulate) { Write-Host ('    {0,10}  {1}' -f (Format-Kb ([long][math]::Floor([double]($cleaner.Bytes - $before) / 1024))), $t) }
+                    $sizeText = Format-Kb ([long][math]::Floor([double]($cleaner.Bytes - $before) / 1024))
+                    if ($simulate) { Write-Host ('    {0,10}  {1}' -f $sizeText, $t) } else { Write-Host ('    đã xoá {0,10}  {1}' -f $sizeText, $t) }
                     if (-not $simulate) { Remove-EmptyDir $t }
                 } else {
                     $cleaner.Run($t)
@@ -2349,6 +2406,9 @@ function Invoke-CleanItem($item, [bool]$simulate, [bool]$isAdmin) {
     $res.Bytes = $cleaner.Bytes
     $res.Files = $cleaner.Files
     $res.Failed = $cleaner.Failed
+    if (-not $res.Status -and $isNm -and $busyState.CimFailed) {
+        $res.Status = 'bỏ qua - không đọc được danh sách tiến trình (WMI) nên không dám xoá node_modules'
+    }
     if (-not $res.Status -and $item.Key -eq 'node-modules-old' -and $targets.Count -gt 0) {
         $res.Status = '' + $targets.Count + ' thư mục node_modules (project không động tới trên ' + $nmDays + ' ngày)'
         if ($cleaner.Failed -gt 0) { $res.Status += '; ' + $cleaner.Failed + ' file đang được dùng, bỏ qua' }
@@ -2934,6 +2994,16 @@ if (-not $NoScan) {
         }
     }
     $axiosIoc = @(Test-AxiosIoc)
+    # node_modules có axios đã bị xoá lúc dọn: gộp thông tin đọc được TRƯỚC khi xoá, để report không báo "sạch" nhầm
+    if ($cleanResult -and -not $cleanResult.DryRun) {
+        foreach ($cres in $cleanResult.Results) {
+            foreach ($pe in $cres.Axios) {
+                $pkgKey = $pe[0] + '|' + $pe[1]
+                if (-not $seenPkg.ContainsKey($pkgKey)) { $seenPkg[$pkgKey] = 1; $allPkgs.Add($pe) }
+            }
+            foreach ($qe in $cres.AxiosIoc) { $axiosIoc += $qe }
+        }
+    }
 
     # kết quả của bộ quét -> bảng KB (thư mục: KB, số file, mtime; file lớn: KB, mtime)
     $dirs = @{}
@@ -3066,6 +3136,7 @@ if ($new) {
                 } catch { $axState = 'không rõ' }
             }
         }
+        if ($pk.Count -gt 3 -and $pk[3] -eq 'removed') { $axState += ' (node_modules đã xoá lúc dọn)' }
         $axCsv.Add('"' + $axMachine + '","' + $pk[2] + '","' + $axState + '","' + $pk[1].Replace('"', '""') + '"')
     }
     Write-Host ('axios (máy {0}): {1} bản, cần nâng {2}, bị cài mã độc {3}, dấu vết RAT {4}' -f $axMachine, $axN, $axOld, $axBad, @($new.AxiosIoc).Count)
