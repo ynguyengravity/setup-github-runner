@@ -10,11 +10,11 @@ Chỉ cần Windows PowerShell 5.1 (có sẵn trên Windows 10/11/Server) hoặc
 Mở PowerShell bằng quyền Administrator (để đọc được nhiều thư mục hơn), đóng Chrome/Edge/Firefox, ZAP, Screaming Frog và dừng job Selenium/Puppeteer, rồi dán một lệnh duy nhất. Nó dọn, quét, ghi report HTML, **upload report lên S3 Upload Tool** và mở bằng Chrome kèm **trang QR** của link:
 
 ```powershell
-[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072; & ([scriptblock]::Create((irm https://raw.githubusercontent.com/ynguyengravity/setup-github-runner/win-scan/scan.ps1))) -Clean -Upload -Open -CleanItems temp,npm,chrome-model,firefox-cache,wu,hibernate,zap-sessions,screamingfrog
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072; & ([scriptblock]::Create((irm https://raw.githubusercontent.com/ynguyengravity/setup-github-runner/win-scan/scan.ps1))) -Clean -Upload -Open -CleanItems temp,npm,chrome-model,firefox-cache,wu,hibernate,devcache,browser-cache,windows-logs,google-updater,zap-sessions,screamingfrog,node-modules-old
 ```
 
 - Lệnh **không có `-Yes`**: script đo dung lượng từng mục, liệt kê, rồi hỏi `y/N` trước khi xoá. Xem số rồi mới gõ `y`.
-- Các mục dọn: Temp (file cũ hơn 1 ngày), cache npm, model AI của Chrome, cache Firefox, cache Windows Update, tắt Hibernate (xoá `hiberfil.sys`), session ZAP và dữ liệu crawl Screaming Frog cũ hơn 30 ngày. Hai mục cuối là **dữ liệu người dùng, xoá rồi không lấy lại được**: xác nhận với chủ máy trước khi gõ `y`, hoặc bỏ chúng khỏi danh sách `-CleanItems`.
+- Các mục dọn: Temp (file cũ hơn 1 ngày), cache npm, model AI của Chrome, cache Firefox, cache Windows Update, tắt Hibernate (xoá `hiberfil.sys`), cache `.cache` của Selenium/Puppeteer, cache Edge/Chrome, log Windows cũ, `crx_cache` của Google; và ba mục dữ liệu: session ZAP, dữ liệu crawl Screaming Frog cũ hơn 30 ngày, `node_modules` của project không động tới trên 90 ngày. Nhóm cache/log tạo lại được; **ba mục dữ liệu thì xoá rồi không lấy lại được (hoặc phải tải lại)**: xem bảng dung lượng rồi mới gõ `y`, và xác nhận với chủ máy trước khi xoá session ZAP.
 - Thứ tự: dọn trước, quét sau, nên report và snapshot phản ánh trạng thái sau khi dọn; report có mục **Đã dọn** và tự so với snapshot gần nhất trước hôm nay.
 - Phần đầu bật TLS 1.2 (cần cho Windows cũ, vô hại với Windows mới). Dạng `& ([scriptblock]::Create(...))` cho phép truyền tham số và không làm bẩn session.
 - Cùng lượt quét, script **kiểm kê axios** (phiên bản, bản bị cài mã độc 1.14.1/0.30.4, dấu vết RAT) và hiện ở tab **axios** của report. Nó quét thêm các ổ cố định khác (D:, E:, ...) chỉ để tìm axios; nếu ổ đó rất lớn, thêm `-NoOtherDrives` vào cuối lệnh. Chi tiết ở mục *Kiểm tra axios*.
@@ -91,11 +91,17 @@ Xoá các thứ an toàn để xoá, rút ra từ kết quả quét thực tế.
 | `firefox-cache` | `cache2` trong mọi profile Firefox | có | không |
 | `wu` | `C:\Windows\SoftwareDistribution\Download` (dừng rồi bật lại dịch vụ `wuauserv`, `bits`) | có | có |
 | `devcache` | `~\.cache\selenium` và `~\.cache\puppeteer` (lần chạy test sau phải tải lại vài GB) | không | không |
+| `browser-cache` | `Cache`, `Code Cache`, `GPUCache`, `DawnCache`, `Service Worker\CacheStorage`, shader cache trong mọi profile Edge và Chrome (đóng trình duyệt trước) | không, chỉ khi gọi tên | không |
+| `windows-logs` | `C:\Windows\Logs`, `Panther`, `ProgramData\Microsoft\Windows\WER`: chỉ file cũ hơn `-OlderThanDays` ngày | không, chỉ khi gọi tên | có |
+| `google-updater` | `GoogleUpdater\crx_cache` trong `Program Files` và `Program Files (x86)` (tự tạo lại) | không, chỉ khi gọi tên | có |
 | `hibernate` | `powercfg /h off` (xoá `hiberfil.sys`, tắt luôn Fast Startup) | không | có |
 | `zap-sessions` | `~\ZAP\sessions` và `~\OWASP ZAP\sessions`: chỉ file không sửa trong `-OlderThanDays` ngày (mặc định 30). Session ZAP là kết quả quét bảo mật, nên xác nhận với chủ máy trước | không, chỉ khi gọi tên | không |
 | `screamingfrog` | `~\.ScreamingFrogSEOSpider\ProjectInstanceData`: xoá **nguyên** thư mục của lần crawl nào có file mới nhất cũ hơn `-OlderThanDays` ngày (không xoá lẻ file). Đóng Screaming Frog trước | không, chỉ khi gọi tên | không |
+| `node-modules-old` | `node_modules` của project (thư mục có `package.json`) trong thư mục user và các ổ cố định khác, nếu `package.json`, `node_modules` và `.package-lock.json` đều không sửa trong tối thiểu 90 ngày. Xoá **trọn** thư mục rồi cài lại bằng `npm ci`; bỏ qua thư mục `.` ẩn, `AppData`, symlink và runner CI ở gốc ổ C: | không, chỉ khi gọi tên | không |
 
-`zap-sessions` và `screamingfrog` là **dữ liệu người dùng**, không phải cache nên không tự tạo lại được: chúng chỉ chạy khi bạn gọi tên trong `-CleanItems` và **không** nằm trong `all`. Nên chạy với `-DryRun` hoặc không có `-Yes` để xem dung lượng và được hỏi trước. Ví dụ gọi tên: `-CleanItems temp,npm,hibernate,zap-sessions,screamingfrog`.
+`zap-sessions`, `screamingfrog` và `node-modules-old` là **dữ liệu người dùng/project**, không phải cache: chúng chỉ chạy khi bạn gọi tên trong `-CleanItems` và **không** nằm trong `all`. Nên chạy với `-DryRun` hoặc không có `-Yes` để xem dung lượng và được hỏi trước. Ví dụ gọi tên: `-CleanItems temp,npm,hibernate,zap-sessions,screamingfrog`.
+
+**Cố ý không có trong `-Clean`** (không tạo lại được hoặc là trạng thái đang chạy): file backup database (`.bak`, `.bacpac`), dữ liệu đầu ra của tool (vd. file CSV thu thập), file trong `Downloads`, và thư mục `_work` của runner CI. Xoá những thứ này bằng tay sau khi xác nhận với chủ dữ liệu.
 
 Các lớp bảo vệ:
 - Chỉ xoá đúng các đường dẫn trong bảng trên, tính từ biến môi trường của user đang chạy. Từ chối gốc ổ đĩa; từ chối `%TEMP%` nếu tên thư mục không có `tmp`/`temp`.

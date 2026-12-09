@@ -37,12 +37,15 @@
 .PARAMETER CleanItems
   Mục cần dọn, cách nhau dấu phẩy. Mặc định: temp, npm, chrome-model, firefox-cache, wu.
   Mục khác phải gọi tên: devcache (cache Selenium/Puppeteer, lần chạy sau phải tải lại), hibernate (tắt Hibernate, xoá hiberfil.sys).
-  Hai mục dữ liệu người dùng, chỉ chạy khi gọi tên và KHÔNG nằm trong 'all': zap-sessions (session OWASP ZAP cũ), screamingfrog (dữ liệu crawl Screaming Frog cũ); xem -OlderThanDays.
+  Cache/log tạo lại được, gọi tên mới chạy: browser-cache (cache Edge/Chrome), windows-logs (log Windows cũ, cần Admin), google-updater (crx_cache của Google, cần Admin).
+  Ba mục dữ liệu người dùng/project, chỉ chạy khi gọi tên và KHÔNG nằm trong 'all': zap-sessions (session OWASP ZAP cũ), screamingfrog (dữ liệu crawl Screaming Frog cũ),
+  node-modules-old (node_modules của project không động tới từ lâu, cài lại được bằng npm ci); xem -OlderThanDays.
   'all' = tất cả mục còn lại.
   Mục wu và hibernate cần PowerShell chạy bằng quyền Administrator.
 
 .PARAMETER OlderThanDays
-  Với các mục dọn dữ liệu cũ (zap-sessions, screamingfrog): chỉ xoá thứ không được sửa trong từng đó ngày trở lên. Mặc định 30.
+  Với các mục dọn dữ liệu cũ (zap-sessions, screamingfrog, windows-logs): chỉ xoá thứ không được sửa trong từng đó ngày trở lên. Mặc định 30.
+  Riêng node-modules-old dùng tối thiểu 90 ngày (lớn hơn nếu -OlderThanDays lớn hơn).
 
 .PARAMETER DryRun
   Chỉ đo và liệt kê dung lượng sẽ giải phóng, không xoá gì (dùng cùng -Clean).
@@ -1932,10 +1935,14 @@ $CleanCatalog = @(
     @{ Key = 'firefox-cache'; Default = $true;  Admin = $false; Name = 'Cache Firefox' },
     @{ Key = 'wu';            Default = $true;  Admin = $true;  Name = 'Cache Windows Update' },
     @{ Key = 'devcache';      Default = $false; Admin = $false; Name = 'Cache Selenium/Puppeteer (.cache)' },
+    @{ Key = 'browser-cache'; Default = $false; Admin = $false; Name = 'Cache Edge/Chrome (Cache, Code Cache, GPUCache)' },
+    @{ Key = 'windows-logs';  Default = $false; Admin = $true;  Name = 'Log và báo cáo lỗi Windows cũ (Logs, Panther, WER)' },
+    @{ Key = 'google-updater'; Default = $false; Admin = $true; Name = 'Cache cập nhật Google (crx_cache)' },
     @{ Key = 'hibernate';     Default = $false; Admin = $true;  Name = 'Tắt Hibernate (xoá hiberfil.sys)' },
     # dữ liệu người dùng (không phải cache): chỉ chạy khi gọi tên, không nằm trong 'all', chỉ xoá thứ cũ hơn -OlderThanDays
     @{ Key = 'zap-sessions';  Default = $false; Admin = $false; Explicit = $true; Name = 'Session OWASP ZAP cũ' },
-    @{ Key = 'screamingfrog'; Default = $false; Admin = $false; Explicit = $true; Name = 'Dữ liệu crawl Screaming Frog cũ' }
+    @{ Key = 'screamingfrog'; Default = $false; Admin = $false; Explicit = $true; Name = 'Dữ liệu crawl Screaming Frog cũ' },
+    @{ Key = 'node-modules-old'; Default = $false; Admin = $false; Explicit = $true; Name = 'node_modules của project cũ (cài lại được bằng npm ci)' }
 )
 
 function Test-Admin {
@@ -1973,10 +1980,73 @@ function Get-CleanTargets([string]$key) {
         'firefox-cache' { return @(Get-ChildItem -LiteralPath "$local\Mozilla\Firefox\Profiles" -Directory -ErrorAction SilentlyContinue | ForEach-Object { Join-Path $_.FullName 'cache2' }) }
         'wu'            { return @("$env:SystemRoot\SoftwareDistribution\Download") }
         'devcache'      { return @("$HomeDir\.cache\selenium", "$HomeDir\.cache\puppeteer") }
+        'browser-cache' {
+            $found = @()
+            foreach ($ud in @("$local\Microsoft\Edge\User Data", "$local\Google\Chrome\User Data")) {
+                if (-not [IO.Directory]::Exists($ud)) { continue }
+                $found += "$ud\GrShaderCache", "$ud\ShaderCache"
+                foreach ($prof in @(Get-ChildItem -LiteralPath $ud -Directory -ErrorAction SilentlyContinue)) {
+                    foreach ($n in @('Cache', 'Code Cache', 'GPUCache', 'DawnCache', 'Service Worker\CacheStorage')) { $found += Join-Path $prof.FullName $n }
+                }
+            }
+            return $found
+        }
+        'windows-logs'  { return @("$env:SystemRoot\Logs", "$env:SystemRoot\Panther", "$env:ProgramData\Microsoft\Windows\WER") }
+        'google-updater' { return @("${env:ProgramFiles(x86)}\Google\GoogleUpdater\crx_cache", "$env:ProgramFiles\Google\GoogleUpdater\crx_cache") }
         'zap-sessions'  { return @("$HomeDir\ZAP\sessions", "$HomeDir\OWASP ZAP\sessions") }
         'screamingfrog' { return @("$HomeDir\.ScreamingFrogSEOSpider\ProjectInstanceData") }
         default         { return @() }
     }
+}
+
+# Xoá thư mục nếu đã rỗng. Dùng .NET thay cho Remove-Item vì Remove-Item hỏi xác nhận khi thư mục còn file (có thể treo script).
+function Remove-EmptyDir([string]$dirPath) {
+    try { [IO.Directory]::Delete($dirPath, $false) } catch { }
+}
+
+# Tìm node_modules của project không động tới từ trước $cutoff: project phải có package.json, và cả package.json, node_modules lẫn
+# .package-lock.json đều cũ. Chỉ tìm trong thư mục của user và các ổ cố định khác; không đi vào node_modules, thư mục bắt đầu bằng '.',
+# AppData, symlink/junction. Thư mục runner CI ở gốc ổ C: không bị đụng tới.
+function Find-OldNodeModules([datetime]$cutoff) {
+    $roots = @($HomeDir)
+    $sys = $env:SystemDrive + '\'
+    foreach ($drv in [IO.DriveInfo]::GetDrives()) {
+        if ($drv.DriveType -eq [IO.DriveType]::Fixed -and $drv.IsReady -and ($drv.Name -ne $sys)) { $roots += $drv.Name }
+    }
+    $skip = @('AppData', '$Recycle.Bin', 'System Volume Information', 'Windows', 'Program Files', 'Program Files (x86)', 'ProgramData')
+    $found = New-Object 'System.Collections.Generic.List[string]'
+    $stack = New-Object 'System.Collections.Generic.Stack[string]'
+    foreach ($r in $roots) { if ($r -and [IO.Directory]::Exists($r)) { $stack.Push($r) } }
+    $visited = 0
+    while ($stack.Count -gt 0 -and $visited -lt 400000) {
+        $cur = $stack.Pop()
+        $visited++
+        $subs = $null
+        try { $subs = [IO.Directory]::GetDirectories($cur) } catch { continue }
+        foreach ($sub in $subs) {
+            $name = [IO.Path]::GetFileName($sub)
+            if ($name -eq 'node_modules') {
+                $pj = Join-Path $cur 'package.json'
+                if (-not [IO.File]::Exists($pj)) { continue }
+                $newest = [IO.File]::GetLastWriteTime($pj)
+                $t = [IO.Directory]::GetLastWriteTime($sub)
+                if ($t -gt $newest) { $newest = $t }
+                $lock = Join-Path $sub '.package-lock.json'
+                if ([IO.File]::Exists($lock)) {
+                    $t = [IO.File]::GetLastWriteTime($lock)
+                    if ($t -gt $newest) { $newest = $t }
+                }
+                if ($newest -lt $cutoff) { $found.Add($sub) }
+                continue
+            }
+            if ($name.StartsWith('.') -or ($skip -contains $name)) { continue }
+            try {
+                if (([IO.File]::GetAttributes($sub) -band [IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
+            } catch { continue }
+            $stack.Push($sub)
+        }
+    }
+    return @($found)
 }
 
 # Mỗi thư mục con của $root là một "đơn vị" (vd. một lần crawl): chỉ xoá nguyên đơn vị khi file mới nhất bên trong cũ hơn mốc.
@@ -1988,7 +2058,7 @@ function Clear-OldUnits($cleaner, [string]$root, [datetime]$cutoff, [bool]$simul
         $newest = (Get-ChildItem -LiteralPath $d.FullName -Recurse -File -Force -ErrorAction SilentlyContinue | Measure-Object -Property LastWriteTime -Maximum).Maximum
         if (-not $newest -or $newest -ge $cutoff) { continue }
         $cleaner.Run($d.FullName)
-        if (-not $simulate) { Remove-Item -LiteralPath $d.FullName -Force -ErrorAction SilentlyContinue }
+        if (-not $simulate) { Remove-EmptyDir $d.FullName }
     }
 }
 
@@ -2021,8 +2091,15 @@ function Invoke-CleanItem($item, [bool]$simulate, [bool]$isAdmin) {
 
     $cutoff = [DateTime]::MaxValue
     if ($item.Key -eq 'temp') { $cutoff = (Get-Date).AddDays(-1) }
-    if ($item.Key -eq 'zap-sessions' -or $item.Key -eq 'screamingfrog') { $cutoff = (Get-Date).AddDays(-$OlderThanDays) }
-    $cleaner = $CleanerType::new($simulate, $cutoff)
+    if ($item.Key -eq 'zap-sessions' -or $item.Key -eq 'screamingfrog' -or $item.Key -eq 'windows-logs') { $cutoff = (Get-Date).AddDays(-$OlderThanDays) }
+    $nmDays = [math]::Max($OlderThanDays, 90)
+    if ($item.Key -eq 'node-modules-old') { $cutoff = (Get-Date).AddDays(-$nmDays) }
+    # node_modules chọn theo tuổi cả project rồi xoá TRỌN: không để Cleaner giữ lại vài file mới (sẽ để lại node_modules hỏng một nửa)
+    if ($item.Key -eq 'node-modules-old') {
+        $cleaner = $CleanerType::new($simulate, [DateTime]::MaxValue)
+    } else {
+        $cleaner = $CleanerType::new($simulate, $cutoff)
+    }
 
     # Windows Update giữ file trong Download: dừng dịch vụ trong lúc xoá rồi bật lại đúng cái đã chạy
     $stopped = @()
@@ -2031,7 +2108,12 @@ function Invoke-CleanItem($item, [bool]$simulate, [bool]$isAdmin) {
         if ($stopped.Count -gt 0) { $stopped | Stop-Service -Force -ErrorAction SilentlyContinue }
     }
     try {
-        foreach ($t in @(Get-CleanTargets $item.Key)) {
+        if ($item.Key -eq 'node-modules-old') {
+            $targets = @(Find-OldNodeModules $cutoff)
+        } else {
+            $targets = @(Get-CleanTargets $item.Key)
+        }
+        foreach ($t in $targets) {
             if (-not $t) { continue }
             # TEMP trỏ nhầm sang thư mục không phải temp thì không đụng vào
             if ($item.Key -eq 'temp' -and [IO.Path]::GetFileName($t.TrimEnd([char[]]'\/')) -notmatch 'te?mp') {
@@ -2041,6 +2123,9 @@ function Invoke-CleanItem($item, [bool]$simulate, [bool]$isAdmin) {
             try {
                 if ($item.Key -eq 'screamingfrog') {
                     Clear-OldUnits $cleaner $t $cutoff $simulate
+                } elseif ($item.Key -eq 'node-modules-old') {
+                    $cleaner.Run($t)
+                    if (-not $simulate) { Remove-EmptyDir $t }
                 } else {
                     $cleaner.Run($t)
                 }
@@ -2052,6 +2137,7 @@ function Invoke-CleanItem($item, [bool]$simulate, [bool]$isAdmin) {
     $res.Bytes = $cleaner.Bytes
     $res.Files = $cleaner.Files
     $res.Failed = $cleaner.Failed
+    if (-not $res.Status -and $item.Key -eq 'node-modules-old' -and $targets.Count -gt 0) { $res.Status = '' + $targets.Count + ' thư mục node_modules cũ hơn ' + $nmDays + ' ngày' }
     if (-not $res.Status -and $cleaner.Files -eq 0) { $res.Status = 'không có gì để dọn' }
     if (-not $res.Status -and $cleaner.Failed -gt 0) { $res.Status = '' + $cleaner.Failed + ' file đang được dùng, bỏ qua' }
     return $res
