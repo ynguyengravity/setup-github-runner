@@ -5,6 +5,8 @@ Khác bản macOS: **không phải phần mềm**. Không cài app, không lịc
 
 Chỉ cần Windows PowerShell 5.1 (có sẵn trên Windows 10/11/Server) hoặc PowerShell 7.
 
+**macOS:** có bản riêng `scan.sh` (cùng báo cáo, cùng so sánh snapshot, cùng kiểm kê axios), xem mục [Mornintor cho macOS](#mornintor-cho-macos-scansh) ở cuối file.
+
 ## Chạy
 
 Mở PowerShell bằng quyền Administrator (để đọc được nhiều thư mục hơn), đóng Chrome/Edge/Firefox, ZAP, Screaming Frog và dừng job Selenium/Puppeteer, rồi dán một lệnh duy nhất. Nó dọn, quét, ghi report HTML, **upload report lên S3 Upload Tool** và mở bằng Chrome kèm **trang QR** của link:
@@ -168,3 +170,94 @@ Trong lúc quét, script nhặt luôn `package.json` của mọi `node_modules\a
 ✅ **`cullat-repos` đã chạy thật trên 10 máy cullat (2026-12-09):** 8 máy xoá 18 repo và 3 thư mục `node_modules` của `gravity-cullat-10-2023`, bỏ qua 7 repo có thay đổi chưa commit; `CULLAT-259` xoá 9 repo và bỏ qua 16 (9 repo đã nâng axios chưa commit); không lỗi, không xoá dở. Phần xoá cưỡng bức 7 repo (`$CullatForceRepos`) mới thêm sau đó và **chưa chạy thật**; nên chạy trước với `-DryRun -NoScan -CleanItems cullat-repos` để xem danh sách thay đổi chưa commit sẽ mất.
 
 ⚠️ **Chưa kiểm chứng trên Windows:** tab **Thay đổi** khi script tự so hai snapshot do chính nó ghi (mới thử bằng dữ liệu ghép tay), việc xoá thật của `zap-sessions` và `screamingfrog` (mới chạy khi không có gì để xoá), các mục `-Clean` còn lại (`chrome-model`, `wu`, `devcache`), nhánh phát hiện bản axios bị cài mã độc (mới thử bằng dữ liệu giả lập, chưa có máy nào có bản độc thật), và mở report bằng `-Open` khi không có Chrome. Script được viết trên macOS không có PowerShell, nên lần đầu dùng `-Clean` trên máy mới hãy thêm `-DryRun -NoScan` để chỉ xem trước. Nếu có lỗi, dán nguyên thông báo lỗi để sửa.
+
+# Mornintor cho macOS (`scan.sh`)
+
+Cùng công cụ, viết lại cho macOS: quét dung lượng, so với lần quét trước, ghi **1 file HTML** (cùng giao diện: cây thư mục, file lớn, loại file, gợi ý dọn, thay đổi, axios), tuỳ chọn upload + trang QR. Không cài gì, không cần `sudo`. Cần bash (bản 3.2 có sẵn trên macOS là đủ) và `perl` có sẵn của macOS; bộ quét chạy song song nhiều tiến trình perl.
+
+## Chạy (macOS)
+
+Mở Terminal và dán một lệnh duy nhất. Nó quét, ghi report HTML, **upload report lên S3 Upload Tool** và mở bằng Chrome kèm **trang QR** của link. Lệnh này **không xoá gì**:
+
+```bash
+bash <(curl -fsSL https://raw.githubusercontent.com/ynguyengravity/setup-github-runner/win-scan/scan.sh) --upload --open
+```
+
+- Lệnh tải `scan.sh` từ link raw nên **repo phải để public**. Nếu repo chuyển private, link raw trả 404; khi đó dùng GitHub API với token chỉ đọc: `export GH_TOKEN=<fine-grained token, quyền Contents: Read trên repo này>` rồi thay phần `curl ...` bằng `curl -fsSL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.raw" "https://api.github.com/repos/ynguyengravity/setup-github-runner/contents/scan.sh?ref=win-scan"`, hoặc `gh api -H "Accept: application/vnd.github.raw" "repos/ynguyengravity/setup-github-runner/contents/scan.sh?ref=win-scan"` trên máy đã đăng nhập `gh`.
+- Dạng `bash <(...)` giữ nguyên bàn phím cho script (cần khi script hỏi `y/N`). Đừng dùng `curl ... | bash` với `--clean` mà không có `--yes`.
+- Lần đầu macOS có thể hiện hộp thoại "Terminal muốn truy cập Desktop / Documents / Downloads ...": bấm **Cho phép**. Muốn đọc được nhiều hơn và không bị hỏi, cấp **Full Disk Access** cho Terminal (System Settings > Privacy & Security > Full Disk Access) rồi chạy lại. Thư mục bị chặn được liệt kê trong report ("không đọc được"). Chạy tự động mà không ai bấm hộp thoại thì lần quét có thể bị treo chờ.
+- Dọn dẹp là tuỳ chọn, tắt mặc định (xem bên dưới). Xem trước không xoá: thêm `--clean --dry-run --no-scan`; được hỏi `y/N` rồi mới xoá: thêm `--clean`; xoá luôn không hỏi: thêm `--clean --yes`.
+- Report mặc định ở `~/Library/Application Support/Mornintor/reports/<ngày>.html` (kèm `latest.html`), snapshot ở `.../data/<ngày>.tsv` (1 file/ngày, giữ 90 ngày). Lần sau tự so với snapshot gần nhất trước hôm nay.
+- GitHub cache link raw khoảng 5 phút sau mỗi lần push. Muốn cố định một phiên bản, thay `win-scan` trong link bằng mã commit đầy đủ.
+
+| Tham số | Ý nghĩa | Mặc định |
+|---|---|---|
+| `--path DIR` | Thư mục cần quét (dùng nhiều lần được) | `/Users`, `/Applications`, `/Library`, `/opt`, `/usr/local`, `/private/var/log`, `/private/var/folders`, `/private/tmp`, `/private/var/tmp`, `/cores`, và các thư mục tự tạo ở gốc ổ (vd. `/actions-runner`) |
+| `--out FILE` | Đường dẫn file HTML | `<state-dir>/reports/<ngày>.html` |
+| `--open` | Mở report bằng Chrome (không có Chrome thì trình duyệt mặc định) | tắt |
+| `--vs YYYY-MM-DD` | Ngày snapshot cũ để so sánh | snapshot ngay trước hôm nay |
+| `--state-dir DIR` | Nơi lưu snapshot + report | `~/Library/Application Support/Mornintor` |
+| `--no-save` | Không lưu snapshot (HTML vẫn ghi) | tắt |
+| `--clean` | Dọn các thứ xoá được trước khi quét | tắt |
+| `--clean-items LIST` | Mục cần dọn, cách nhau dấu phẩy, hoặc `all` | `temp,npm,chrome-model,firefox-cache,homebrew-cache` |
+| `--older-than-days N` | Với `user-caches`, `user-logs`: chỉ xoá file không sửa từ N ngày | 30 |
+| `--dry-run` | Chỉ đo, không xoá (cùng `--clean`) | tắt |
+| `--yes` | Không hỏi xác nhận (cùng `--clean`) | tắt |
+| `--no-scan` | Chỉ dọn, bỏ qua bước quét (cùng `--clean`) | tắt |
+| `--upload` | Upload report lên S3 Upload Tool rồi tạo trang QR (xem *Dữ liệu và quyền riêng tư*) | tắt |
+| `--upload-url URL` | Địa chỉ công cụ upload (`POST <địa chỉ>/api/upload`) | `https://s3-upload-tool.box.gravity.codes` |
+| `--show-min-mb N` / `--keep-min-mb N` / `--file-min-mb N` | Ngưỡng hiện thay đổi / lưu thư mục / ghi từng file lớn (MB) | 50 / 1 / 20 |
+| `--workers N` | Số tiến trình quét song song | số lõi CPU (4 đến 8) |
+
+## Dọn dẹp trên macOS (`--clean`)
+
+Chỉ xoá **bên trong thư mục của chính bạn** (`~`, `$TMPDIR`, `/tmp`), giữ lại thư mục gốc, không đi theo symlink (symlink trỏ ra ngoài bị bỏ qua), không chạy bằng root. Mục nào cũng là cache/log/temp tự tạo lại; không có mục xoá dữ liệu cá nhân hay project.
+
+| Mục | Xoá gì | Mặc định |
+|---|---|---|
+| `temp` | File của bạn cũ hơn 3 ngày trong `$TMPDIR` và `/tmp` | có |
+| `npm` | `~/.npm/_cacache`, `~/.npm/_logs` | có |
+| `chrome-model` | Model AI on-device của Chrome (`OptGuideOnDeviceModel`) | có |
+| `firefox-cache` | `~/Library/Caches/Firefox` | có |
+| `homebrew-cache` | `~/Library/Caches/Homebrew` (bản tải về) | có |
+| `devcache` | Cache Selenium, Puppeteer, Playwright, Cypress, node-gyp | gọi tên |
+| `build-cache` | Cache Gradle, Maven, NuGet, Cargo, CocoaPods, SwiftPM, Go, pip, Yarn | gọi tên |
+| `xcode-cache` | `DerivedData`, `* DeviceSupport`, `CoreSimulator/Caches` | gọi tên |
+| `browser-cache` | Cache Chrome/Edge/Brave/Opera (`Cache`, `Code Cache`, `GPUCache`, ...) | gọi tên |
+| `user-caches` | File trong `~/Library/Caches` không sửa từ `--older-than-days` ngày | gọi tên |
+| `user-logs` | File trong `~/Library/Logs` (kể cả báo cáo crash) không sửa từ `--older-than-days` ngày | gọi tên |
+| `trash` | `~/.Trash` (Terminal cần Full Disk Access, nếu không báo "không đọc được") | gọi tên |
+
+Mặc định liệt kê dung lượng từng mục rồi hỏi `y/N`; chạy không tương tác phải thêm `--yes`. Dọn trước, quét sau, nên report và snapshot phản ánh trạng thái sau khi dọn và có mục **Đã dọn**. Không có mục cần `sudo` (vd. `/Library/Caches`, `/private/var/log`): các mục đó chỉ xuất hiện trong tab **Gợi ý dọn** để bạn tự xử lý. Bản macOS **không** có các mục dành riêng cho máy Windows của Gravity (`node-modules-axios`, `cullat-repos`, `zap-sessions`, `screamingfrog`, `node-modules-old`).
+
+## Kiểm tra axios trên macOS
+
+Giống bản Windows: nhặt `package.json` của mọi `node_modules/axios` và mọi thư mục `node_modules/plain-crypto-js` ngay trong lượt quét, hiện ở tab **axios** và ghi `axios-<tên máy>-<ngày>.csv` cạnh report. Vùng tìm là vùng quét (mặc định gồm `/Users`, tức mọi project trong home). Các hằng số phiên bản (`AXIOS_BAD`, `AXIOS_LATEST`, `AXIOS_MINSAFE`) nằm trong đoạn perl nhúng trong `scan.sh`, giá trị giống `scan.ps1`; cập nhật cả hai khi có bản mới.
+
+**Dấu vết RAT** (chỉ đọc, theo Datadog Security Labs và Elastic Security Labs về đợt tấn công 31/03/2026), trên macOS:
+- `/Library/Caches/com.apple.act.mond` (binary giả daemon của Apple, Mach-O universal) và tiến trình chạy từ đường dẫn đó;
+- `$TMPDIR/6202033*` hoặc `/tmp/6202033*` (dropper AppleScript, tự xoá);
+- `/tmp/.<6 ký tự>.scpt` (AppleScript ẩn do RAT tạo; chỉ là dấu hiệu **nghi vấn**);
+- kết nối đang mở tới máy chủ C2 `142.11.206.73` (`lsof -i`, chỉ thấy tiến trình của chính bạn).
+
+Các nguồn không nêu cơ chế duy trì (LaunchAgent/LaunchDaemon) trên macOS nên script không tìm. Như bản Windows: không thấy gì chỉ nghĩa là *không thấy dấu vết lúc quét*; mã độc tự xoá một phần dấu vết.
+
+## Cách quét và khác biệt so với Windows
+
+- Bộ quét là perl nhúng trong `scan.sh`, **chia việc theo thư mục ở độ sâu 3 rồi chia cho `--workers` tiến trình** (`fork`), mỗi tiến trình ghi kết quả ra file tạm và tiến trình cha gộp lại.
+- Kích thước là **dung lượng thực chiếm trên ổ** (`st_blocks`, như `du`), không phải kích thước logic: file sparse (vd. `Docker.raw`) và file nén APFS được tính theo phần đã cấp phát. File iCloud/OneDrive chưa tải về (dataless) thường có phần cấp phát bằng 0 nên không bị tính, nhưng điều này **chưa thử** vì máy dev không có iCloud/OneDrive. Hard link chỉ tính một lần (trong từng tiến trình quét). Đã đối chiếu với `du -sk` trên các thư mục thật: khớp từng KB.
+- Không đi qua ổ/volume khác (như `du -x`) và không theo symlink. Ổ ngoài trong `/Volumes` không được quét.
+- Ổ chứa dữ liệu là `/System/Volumes/Data`; "đã dùng" = tổng − trống của cả container APFS, nên phần "không thấy trong vùng quét" gồm cả macOS (volume System), swap/VM, snapshot Time Machine cục bộ và thư mục không đọc được. Dung lượng "purgeable" mà Finder tính là trống thì `df` không tính.
+- Thư mục bị macOS chặn (TCC/SIP) hoặc của người dùng khác được liệt kê trong report; dung lượng của chúng rơi vào phần "không thấy".
+- Tab **Gợi ý dọn** dùng bảng quy tắc riêng cho macOS (Xcode, Simulator, Homebrew, Docker, backup iPhone, bộ cài macOS, cache trình duyệt, ...). Lệnh xoá chép ra là `rm -rf -- '<đường dẫn>'`, chỉ được sao chép chứ không tự chạy.
+- Tên file có ký tự đặc biệt (dấu nháy, `<script>`, xuống dòng) được thoát đúng trong report; file có xuống dòng trong tên vẫn được cộng vào tổng nhưng không được liệt kê riêng.
+
+## Trạng thái kiểm chứng (macOS)
+
+✅ **Đã chạy thật trên macOS (2026-12-09, máy dev, bash 3.2.57, perl 5.34):** quét mặc định 289.393 thư mục, 1.574.657 file trong **20 giây**; kích thước các thư mục lớn **khớp `du -sk` từng KB**; hard link tính một lần, symlink bỏ qua; so sánh hai snapshot (file tăng, file mới, thư mục đã xoá) đúng số học; tab axios nhặt đúng phiên bản và đánh dấu `1.14.1` / `plain-crypto-js` là bị cài mã độc; dấu vết RAT giả lập (`6202033`, `.xxxxxx.scpt`) được phát hiện; tên file hiểm hóc (dấu nháy, `\`, `<script>`, tiếng Việt/Nhật/emoji, dấu cách, tên dài) không làm hỏng JSON hay giao diện.
+
+✅ **Dọn dẹp** thử trên một `$HOME` giả: xoá đúng nội dung, giữ thư mục gốc, **không động tới thư mục nằm ngoài qua symlink**, giữ file mới (chỉ xoá file cũ ở `user-caches`/`user-logs`), dry-run không xoá gì, `$HOME` có dấu cách và dấu nháy đơn vẫn đúng, hỏi `y/N` qua terminal (trả lời `n` thì huỷ, `y` thì dọn), chạy không tương tác thiếu `--yes` thì dừng với thông báo rõ ràng.
+
+✅ **Upload và QR:** thử với máy chủ giả trên localhost (đúng đường dẫn `/api/upload`, trường `file_0` là file report và `path_0`), trang QR mở trong Chrome và **ảnh chụp được giải mã ra đúng URL** bằng bộ giải mã QR của macOS. Giao diện report được thử trong Chrome headless, không có lỗi JS.
+
+⚠️ **Chưa kiểm chứng:** upload tới S3 Upload Tool thật từ máy macOS; máy Mac khác (Intel, macOS cũ hơn, máy có Full Disk Access khác nhau); các hộp thoại TCC lần đầu; mục `trash` khi thiếu Full Disk Access; `--open` thật (chỉ thử với lệnh `open` giả); chạy qua `curl | bash`. Lần đầu dùng `--clean` trên máy mới hãy thêm `--dry-run --no-scan` để xem trước.
