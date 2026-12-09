@@ -1618,10 +1618,32 @@ function axBanner() {
   }
   return '<div class="okbox">Không thấy axios bản bị cài mã độc (' + AX.bad.map(esc).join(', ') + '), không thấy thư mục <code>plain-crypto-js</code> và không thấy dấu vết RAT trên máy này. Đây là kiểm tra tại thời điểm quét: mã độc tự xoá một phần dấu vết nên kết quả không chứng minh máy chưa từng cài. Hai bản độc chỉ tồn tại khoảng 3 giờ ngày 31/03/2026.</div>';
 }
+function axCmp(x, y) {
+  if (AXORD[x.st] !== AXORD[y.st]) return AXORD[x.st] - AXORD[y.st];
+  var a = verKey(x.ver), b = verKey(y.ver);
+  if (a && b && verCmp(a, b)) return verCmp(a, b);
+  return x.lc < y.lc ? -1 : 1;
+}
+// CSV: máy, phiên bản, trạng thái, đường dẫn tới axios, trực tiếp / lồng
+function axCsvText() {
+  function q(v) { return '"' + String(v).replace(/"/g, '""') + '"'; }
+  var out = ['Máy,Phiên bản axios,Trạng thái,Đường dẫn tới axios,Trực tiếp / lồng'];
+  axRows.slice().sort(axCmp).forEach(function (r) {
+    out.push([q(D.machine || ''), q(r.ver || (r.kind === 'axios' ? '?' : 'plain-crypto-js')), q(AXLBL[r.st]), q(win(r.path)), q(r.nested ? 'lồng trong ' + win(r.host) : 'trực tiếp')].join(','));
+  });
+  return out.join('\r\n');
+}
+function axDownload() {
+  var blob = new Blob(['\ufeff' + axCsvText()], { type: 'text/csv;charset=utf-8' });
+  var a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'axios-' + (D.machine || 'may') + '-' + D.date + '.csv';
+  document.body.appendChild(a); a.click(); document.body.removeChild(a);
+}
 function renderAxios() {
   var el = $('tab-axios');
   var all_ = axRows.filter(function (r) { return r.kind === 'axios'; });
-  var s = '<h2>axios</h2>' + axBanner();
+  var s = '<h2>axios - máy ' + esc(D.machine || '?') + '</h2>' + axBanner();
   if (!all_.length && !axBadCount) {
     el.innerHTML = s + '<p class="mut">Không thấy axios nào trong các vùng quét' + (AX.drives.length ? ' (gồm ổ ' + esc(AX.drives.join(', ')) + ')' : '') + '.</p>';
     return;
@@ -1648,16 +1670,11 @@ function renderAxios() {
   var list = axRows.filter(function (r) {
     for (var i = 0; i < Q.text.length; i++) if (r.lc.indexOf(Q.text[i]) < 0) return false;
     return !Q.nameTok || r.lc.indexOf(Q.nameTok) >= 0;
-  }).sort(function (x, y) {
-    if (AXORD[x.st] !== AXORD[y.st]) return AXORD[x.st] - AXORD[y.st];
-    var a = verKey(x.ver), b = verKey(y.ver);
-    if (a && b && verCmp(a, b)) return verCmp(a, b);
-    return x.lc < y.lc ? -1 : 1;
-  });
-  s += '<h2>Từng bản (' + fmtN(list.length) + (Q.active ? ', theo bộ lọc' : '') + ')</h2><p><button data-axcsv="1">Sao chép CSV (phiên bản, trạng thái, đường dẫn)</button></p>';
-  s += '<table><thead><tr><th>Trạng thái</th><th>Phiên bản</th><th>Vị trí (project)</th></tr></thead><tbody>';
+  }).sort(axCmp);
+  s += '<h2>Từng bản (' + fmtN(list.length) + (Q.active ? ', theo bộ lọc' : '') + ')</h2><p><button data-axdl="1">Tải CSV (máy, phiên bản, trạng thái, đường dẫn)</button> <button data-axcsv="1">Sao chép CSV</button></p>';
+  s += '<table><thead><tr><th>Trạng thái</th><th>Phiên bản</th><th>Đường dẫn tới axios</th></tr></thead><tbody>';
   list.slice(0, S.acap).forEach(function (r) {
-    s += '<tr><td><span class="tag ' + AXCLS[r.st] + '">' + AXLBL[r.st] + '</span></td><td><code>' + esc(r.ver || (r.kind === 'axios' ? '?' : 'plain-crypto-js')) + '</code></td><td class="p">' + esc(win(r.proj)) +
+    s += '<tr><td><span class="tag ' + AXCLS[r.st] + '">' + AXLBL[r.st] + '</span></td><td><code>' + esc(r.ver || (r.kind === 'axios' ? '?' : 'plain-crypto-js')) + '</code></td><td class="p">' + esc(win(r.path)) +
       (r.kind !== 'axios' ? ' <span class="hint">(thư mục package độc)</span>' : r.nested ? ' <span class="hint">lồng trong ' + esc(win(r.host)) + ' (cần overrides hoặc nâng package cha)</span>' : '') + '</td></tr>';
   });
   s += '</tbody></table>';
@@ -1804,7 +1821,7 @@ function init() {
   });
 
   document.addEventListener('click', function (e) {
-    var t = e.target.closest('[data-go],[data-cp],[data-rm],[data-grp],[data-tab],[data-q],[data-fsort],[data-fmore],[data-chg],[data-axcsv],[data-axmore]');
+    var t = e.target.closest('[data-go],[data-cp],[data-rm],[data-grp],[data-tab],[data-q],[data-fsort],[data-fmore],[data-chg],[data-axcsv],[data-axdl],[data-axmore]');
     if (!t) return;
     if (t.hasAttribute('data-go')) {
       reveal(nodes.get(t.getAttribute('data-go')));
@@ -1827,7 +1844,9 @@ function init() {
       if (S.fsort === k) S.fdir = -S.fdir; else { S.fsort = k; S.fdir = k === 'name' ? 1 : -1; }
       renderFiles();
     } else if (t.hasAttribute('data-axcsv')) {
-      copy(axRows.map(function (r) { return [r.ver, AXLBL[r.st], win(r.path)].join(','); }).join('\r\n'), t);
+      copy(axCsvText(), t);
+    } else if (t.hasAttribute('data-axdl')) {
+      axDownload();
     } else if (t.hasAttribute('data-axmore')) {
       S.acap += 500; renderAxios();
     } else if (t.hasAttribute('data-fmore')) {
@@ -1849,7 +1868,9 @@ init();
 '@
 
 function Build-Report($new, $old, $cr) {
-    $title = 'Báo cáo ổ đĩa - ' + $new.Date
+    $machineName = $env:COMPUTERNAME
+    if (-not $machineName) { $machineName = 'máy' }
+    $title = 'Báo cáo ổ đĩa - ' + $machineName + ' - ' + $new.Date
     if ($old) { $title += ' (so với ' + $old.Date + ')' }
     $epoch = New-Object -TypeName DateTime -ArgumentList 1970, 1, 1, 0, 0, 0, ([DateTimeKind]::Utc)
     $sec = [long][math]::Floor(($new.Started.ToUniversalTime() - $epoch).TotalSeconds)
@@ -1895,6 +1916,7 @@ function Build-Report($new, $old, $cr) {
     $J = New-Object 'System.Collections.Generic.List[string]'
     $J.Add('"v":2')
     $J.Add('"title":' + (ConvertTo-JsStr $title))
+    $J.Add('"machine":' + (ConvertTo-JsStr $machineName))
     $J.Add('"date":' + (ConvertTo-JsStr $new.Date))
     $J.Add('"time":' + (ConvertTo-JsStr $new.Time))
     $J.Add('"sec":' + $sec)
@@ -2933,18 +2955,41 @@ if ($new) {
     $axN = 0
     $axBad = 0
     $axOld = 0
+    $axMachine = $env:COMPUTERNAME
+    $axCsv = New-Object 'System.Collections.Generic.List[string]'
+    $axCsv.Add('Máy,Phiên bản axios,Trạng thái,Đường dẫn tới axios')
     foreach ($pk in $new.Packages) {
-        if ($pk[0] -eq 'plain-crypto-js') { $axBad++; continue }
-        $axN++
-        if ($AxiosBad -contains $pk[2]) { $axBad++; continue }
-        try {
-            $vv = [version]($pk[2] -replace '[-+].*$', '')
-            $majorKey = '1'
-            if ($vv.Major -eq 0) { $majorKey = '0' }
-            if ($vv -lt [version]$AxiosMinSafe[$majorKey]) { $axOld++ }
-        } catch { }
+        $axState = 'đã vá'
+        if ($pk[0] -eq 'plain-crypto-js') {
+            $axBad++
+            $axState = 'BỊ CÀI MÃ ĐỘC (package độc plain-crypto-js)'
+        } else {
+            $axN++
+            if ($AxiosBad -contains $pk[2]) {
+                $axBad++
+                $axState = 'BỊ CÀI MÃ ĐỘC'
+            } else {
+                try {
+                    $vv = [version]($pk[2] -replace '[-+].*$', '')
+                    $majorKey = '1'
+                    if ($vv.Major -eq 0) { $majorKey = '0' }
+                    if ($vv -lt [version]$AxiosMinSafe[$majorKey]) { $axOld++; $axState = 'cần nâng' }
+                } catch { $axState = 'không rõ' }
+            }
+        }
+        $axCsv.Add('"' + $axMachine + '","' + $pk[2] + '","' + $axState + '","' + $pk[1].Replace('"', '""') + '"')
     }
-    Write-Host ('axios: {0} bản, cần nâng {1}, bị cài mã độc {2}, dấu vết RAT {3}' -f $axN, $axOld, $axBad, @($new.AxiosIoc).Count)
+    Write-Host ('axios (máy {0}): {1} bản, cần nâng {2}, bị cài mã độc {3}, dấu vết RAT {4}' -f $axMachine, $axN, $axOld, $axBad, @($new.AxiosIoc).Count)
+    if ($axCsv.Count -gt 1) {
+        $axCsvFile = Join-Path $reportDir ('axios-' + (Get-SafeName $axMachine) + '-' + $new.Date + '.csv')
+        try {
+            New-Item -ItemType Directory -Force -Path $reportDir | Out-Null
+            [IO.File]::WriteAllLines($axCsvFile, $axCsv, (New-Object System.Text.UTF8Encoding($true)))
+            Write-Host ('axios CSV (máy, phiên bản, đường dẫn): ' + $axCsvFile)
+        } catch {
+            Write-Warning ('Không ghi được file CSV axios: ' + $_.Exception.Message)
+        }
+    }
     if ($axBad -gt 0 -or @($new.AxiosIoc).Count -gt 0) { Write-Warning 'CÓ DẤU HIỆU axios bị cài mã độc: xem tab axios trong report và xử lý như máy đã bị xâm nhập.' }
     Write-Host ('Trống {0} / {1} ({2})' -f (Format-Kb $new.FreeKb), (Format-Kb $new.TotalKb), $new.Drive)
     if ($old) {
