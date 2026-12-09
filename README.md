@@ -115,7 +115,11 @@ Các lớp bảo vệ:
 ## Cách quét và giới hạn
 
 - Bộ quét viết bằng C# (biên dịch bằng `Add-Type` lúc chạy), quét song song, đi qua được đường dẫn dài > 260 ký tự (`node_modules`). Mỗi thư mục ghi lại dung lượng, số file và thời điểm sửa gần nhất của file trong đó; mỗi file lớn ghi lại dung lượng và ngày sửa; mọi file được cộng dồn theo đuôi.
-- Kích thước là **kích thước logic của file** (`Length`), không phải dung lượng cấp phát trên đĩa. Hard link (vd. `WinSxS`) bị tính nhiều lần, vì vậy mặc định không quét `C:\Windows`.
+- Kích thước là **kích thước logic của file** (`Length`), không phải dung lượng cấp phát trên đĩa. Hard link (vd. `WinSxS`) bị tính nhiều lần, vì vậy mặc định không quét `C:\Windows`. Muốn quét cả ổ: `-Path C:\` (lâu hơn, tổng có thể lớn hơn "đã dùng" thật vì hard link).
+- Vùng quét nằm trong vùng quét khác (hoặc trùng) tự bị bỏ để file không bị đếm đôi.
+- Có hơn 3000 file lớn thì chỉ giữ các file lớn nhất và ghi ngưỡng thực tế vào snapshot, để so sánh không báo nhầm file "mới"/"đã xoá".
+- So sánh bỏ qua vùng không có trong snapshot cũ (vd. vùng quét mới thêm), không tính là "tăng".
+- `-Clean` mục `npm` chỉ dọn `npm-cache\_cacache`, không đụng thư mục `_npx`.
 - Không đi vào symlink/junction (như `du -x`). File OneDrive chưa tải về máy (cloud-only) bị bỏ qua vì không chiếm dung lượng.
 - Thư mục không đọc được (không có quyền) được liệt kê trong report; dung lượng của chúng rơi vào phần "không thấy".
 - Máy bật Constrained Language Mode/AppLocker hoặc EDR chặn `Add-Type` sẽ không chạy được (script báo lỗi rõ ràng).
@@ -123,8 +127,11 @@ Các lớp bảo vệ:
 
 ## Trạng thái kiểm chứng
 
-✅ **Giao diện report** (JavaScript): chạy thử trong Chrome trên dữ liệu của snapshot thật (2659 thư mục) và dữ liệu giả lập ~15.000 thư mục: mở/đóng/sắp xếp/lọc/tìm kiếm/bàn phím/chuyển tab/màn hình hẹp, không lỗi JS; mở hoặc đóng tất cả khoảng 5 ms.
+✅ **Đã chạy thật trên Windows (2026-12-08):**
+- Bộ quét C# mới biên dịch và chạy được; quét 145.403 thư mục, 681.379 file trong **50 giây** (bản trước mất 545 giây, chưa tách được phần do bộ quét mới và phần do ổ đã được dọn).
+- Ghi snapshot định dạng 2, dựng JSON, report mở trong Chrome không lỗi JS; JSON do PowerShell sinh ra đúng hợp đồng dữ liệu với phần JavaScript.
+- `-Clean -DryRun -NoScan` đo đúng dung lượng; `-Clean -CleanItems npm` xoá thật cache npm (3,8 GB).
 
-⚠️ **Chưa chạy thử trên Windows sau lần viết lại này** (script được viết trên macOS, không có PowerShell): bộ quét C# mới (số file, ngày sửa, file lớn, đuôi file, `SetMinThreads`), ghi/đọc snapshot định dạng 2, dựng JSON, các vùng quét mặc định mới, so sánh 2 snapshot, mở bằng Chrome, và toàn bộ phần **`-Clean`**. Lần đầu dùng `-Clean` trên một máy mới, hãy chạy `-Clean -DryRun -NoScan` để xem trước. Nếu có lỗi, dán nguyên thông báo lỗi để sửa.
+✅ **Giao diện report** (JavaScript) còn được thử trong Chrome trên dữ liệu thật và dữ liệu giả lập ~15.000 thư mục: mở/đóng/sắp xếp/lọc/tìm kiếm/bàn phím/chuyển tab/màn hình hẹp, tên file có ký tự đặc biệt, đường dẫn UNC, snapshot cũ; mở hoặc đóng tất cả khoảng 5 ms. Mã C# và PowerShell cũng được một lượt review độc lập, không thấy lỗi biên dịch.
 
-Lần quét thật đầu tiên (2026-12-08, bản trước) mất 545 giây cho `C:\Users`, `ProgramData`, `Program Files`. Report mới in số thư mục/file và thời gian để tìm nguyên nhân chậm.
+⚠️ **Chưa kiểm chứng trên Windows:** tab **Thay đổi** khi script tự so hai snapshot do chính nó ghi (mới thử bằng dữ liệu ghép tay), các mục `-Clean` ngoài `npm` (`temp`, `chrome-model`, `firefox-cache`, `wu`, `devcache`, `hibernate`), và mở report bằng `-Open`. Script được viết trên macOS không có PowerShell, nên lần đầu dùng `-Clean` trên máy mới hãy chạy `-Clean -DryRun -NoScan` để xem trước. Nếu có lỗi, dán nguyên thông báo lỗi để sửa.
