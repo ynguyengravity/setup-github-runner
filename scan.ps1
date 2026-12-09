@@ -42,7 +42,7 @@
   node-modules-old (node_modules của project không động tới từ lâu, cài lại được bằng npm ci); xem -OlderThanDays;
   node-modules-axios (xoá node_modules của project có axios, CHỈ trên máy hostname không chứa "cullat"),
   cullat-repos (CHỈ trên máy hostname chứa "cullat": xoá cả thư mục của một danh sách repo trong %USERPROFILE%\projects, riêng gravity-cullat-10-2023 chỉ xoá node_modules;
-  chỉ xoá repo không có thay đổi chưa commit, không stash, không commit chưa push, repo khác thì bỏ qua và báo).
+  chỉ xoá repo không có thay đổi chưa commit, không stash, không commit chưa push, repo khác thì bỏ qua và báo; 7 repo trong $CullatForceRepos được xoá cả khi có thay đổi chưa commit).
   'all' = tất cả mục còn lại.
   Mục wu và hibernate cần PowerShell chạy bằng quyền Administrator.
 
@@ -2018,6 +2018,17 @@ $CullatRepos = @(
 )
 # Riêng repo này chỉ xoá các thư mục node_modules, giữ nguyên source.
 $CullatNodeModulesOnly = @('gravity-cullat-10-2023')
+# Trong $CullatRepos, các repo này bị xoá cả khi git báo có thay đổi/file chưa commit (người dùng quyết định, 2026-12-09: bị bỏ qua trên mọi máy cullat).
+# Vẫn bị chặn nếu có stash, commit/tag chưa push, repo git lồng, git lỗi. Các thay đổi chưa commit được ghi vào report trước khi xoá.
+$CullatForceRepos = @(
+    'gravity-jenkins-automation-check-ada-10-2023',
+    'gravity-jenkins-automation-compare-headers-10-2023',
+    'gravity-jenkins-automation-functionalities-check-v2-10-2023',
+    'gravity-jenkins-automation-performance-check-v2-10-2023',
+    'gravity-jenkins-automation-screenshot-v2-10-2023',
+    'gravity-jenkins-automation-spell-check-v2-10-2023',
+    'gravity-monitor-duty-02-2024'
+)
 
 function Test-Admin {
     try {
@@ -2383,9 +2394,11 @@ function Invoke-GitText([string]$git, [string]$repo, [string]$gitArgs) {
 # Lý do KHÔNG được xoá repo (Reason rỗng = được xoá). Phải là repo git có remote, không có thay đổi/file chưa commit, không stash,
 # không commit nào chưa có trên remote, không submodule. Git lỗi hay không chạy được thì coi như không an toàn.
 # Ignored: file/thư mục bị .gitignore (trừ node_modules) sẽ mất cùng repo, vd. .env.
-function Get-RepoBlocker([string]$git, [string]$repo) {
+# $allowDirty: thay đổi/file chưa commit không chặn (repo xoá cưỡng bức); chúng được trả về trong Dirty, các kiểm tra còn lại vẫn chạy.
+function Get-RepoBlocker([string]$git, [string]$repo, [bool]$allowDirty) {
     $ign = New-Object 'System.Collections.Generic.List[string]'
-    $res = [pscustomobject]@{ Reason = ''; Ignored = $ign }
+    $dirty = New-Object 'System.Collections.Generic.List[string]'
+    $res = [pscustomobject]@{ Reason = ''; Ignored = $ign; Dirty = $dirty }
     if (-not [IO.Directory]::Exists($repo + '\.git') -or -not [IO.File]::Exists($repo + '\.git\HEAD')) { $res.Reason = 'không có thư mục .git hợp lệ nên không kiểm tra được'; return $res }
     if ([IO.File]::Exists($repo + '\.gitmodules')) { $res.Reason = 'có submodule'; return $res }
     if ([IO.Directory]::Exists($repo + '\.git\worktrees')) { $res.Reason = 'có git worktree'; return $res }
@@ -2409,10 +2422,10 @@ function Get-RepoBlocker([string]$git, [string]$repo) {
                 if ([IO.Directory]::Exists($inner) -or [IO.File]::Exists($inner)) { $res.Reason = 'có repo git lồng trong thư mục bị .gitignore: ' + $ip; return $res }
             }
         } else {
-            $res.Reason = 'có thay đổi hoặc file chưa commit'
-            return $res
+            $dirty.Add($l.Trim())
         }
     }
+    if ($dirty.Count -gt 0 -and -not $allowDirty) { $res.Reason = 'có thay đổi hoặc file chưa commit'; return $res }
     $r = Invoke-GitText $git $repo 'stash list'
     if ($r.Code -ne 0) { $res.Reason = 'git stash lỗi (mã ' + $r.Code + ')'; return $res }
     if ($r.Out.Trim()) { $res.Reason = 'có stash'; return $res }
@@ -2465,12 +2478,13 @@ function Invoke-CleanCullatRepos($res, [bool]$simulate) {
     $busyState = @{ Busy = 0; CimFailed = $false }
     $cleaner = $CleanerType::new($simulate, [DateTime]::MaxValue)
     $jobs = New-Object 'System.Collections.Generic.List[object]'
-    foreach ($n in $CullatRepos) { $jobs.Add([pscustomobject]@{ Name = $n; Whole = $true }) }
-    foreach ($n in $CullatNodeModulesOnly) { $jobs.Add([pscustomobject]@{ Name = $n; Whole = $false }) }
+    foreach ($n in $CullatRepos) { $jobs.Add([pscustomobject]@{ Name = $n; Whole = $true; Force = ($CullatForceRepos -contains $n) }) }
+    foreach ($n in $CullatNodeModulesOnly) { $jobs.Add([pscustomobject]@{ Name = $n; Whole = $false; Force = $false }) }
     $wholeDone = 0
     $nmDone = 0
     $skipped = New-Object 'System.Collections.Generic.List[string]'
     $lost = New-Object 'System.Collections.Generic.List[string]'
+    $forced = New-Object 'System.Collections.Generic.List[string]'
     if ($simulate) { Write-Host '  Các repo / thư mục sẽ xoá, dung lượng và đường dẫn:' }
     foreach ($job in $jobs) {
         $repo = $base + '\' + $job.Name
@@ -2485,9 +2499,15 @@ function Invoke-CleanCullatRepos($res, [bool]$simulate) {
             $ignored = @()
             if ($job.Whole) {
                 if (-not $git) { $skipped.Add($job.Name + ' (không tìm thấy git)'); continue }
-                $chk = Get-RepoBlocker $git $repo
+                $chk = Get-RepoBlocker $git $repo ([bool]$job.Force)
                 if ($chk.Reason) { $skipped.Add($job.Name + ' (' + $chk.Reason + ')'); continue }
                 $ignored = @($chk.Ignored)
+                # chỉ tới đây với Dirty khác rỗng khi repo thuộc $CullatForceRepos: ghi lại thay đổi chưa commit trước khi xoá
+                if ($chk.Dirty.Count -gt 0) {
+                    $sample = (@($chk.Dirty | Select-Object -First 3) -join ', ')
+                    $forced.Add($job.Name + ' (' + $chk.Dirty.Count + ' mục chưa commit: ' + $sample + ')')
+                    Write-Host ('      xoá cưỡng bức, bỏ qua ' + $chk.Dirty.Count + ' mục chưa commit: ' + $sample)
+                }
             }
             $nmList = @(Get-RepoNodeModules $repo)
             # bằng chứng axios đọc TRƯỚC khi xoá để report không mất dấu bản độc
@@ -2547,6 +2567,7 @@ function Invoke-CleanCullatRepos($res, [bool]$simulate) {
         if ($skipped.Count -gt 8) { $more = '; ...' }
         $parts.Add('bỏ qua ' + $skipped.Count + ': ' + (@($skipped | Select-Object -First 8) -join '; ') + $more)
     }
+    if ($forced.Count -gt 0) { $parts.Add('xoá cưỡng bức ' + $forced.Count + ' repo có thay đổi chưa commit: ' + (@($forced | Select-Object -First 8) -join '; ')) }
     if ($lost.Count -gt 0) { $parts.Add('file bị .gitignore xoá kèm: ' + (@($lost | Select-Object -First 5) -join ' | ')) }
     if ($cleaner.Failed -gt 0) { $parts.Add('' + $cleaner.Failed + ' file đang được dùng, bỏ qua') }
     if ($parts.Count -gt 0) { $res.Status = ($parts -join ' | ') } else { $res.Status = 'không có gì để dọn' }
