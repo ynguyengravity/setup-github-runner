@@ -7,15 +7,16 @@ Chỉ cần Windows PowerShell 5.1 (có sẵn trên Windows 10/11/Server) hoặc
 
 ## Chạy
 
-Mở PowerShell bằng quyền Administrator (để đọc được nhiều thư mục hơn), đóng Chrome/Edge/Firefox và dừng job Selenium/Puppeteer, rồi dán một lệnh duy nhất. Nó dọn, quét, ghi report HTML và mở bằng Chrome:
+Mở PowerShell bằng quyền Administrator (để đọc được nhiều thư mục hơn), đóng Chrome/Edge/Firefox và dừng job Selenium/Puppeteer, rồi dán một lệnh duy nhất. Nó dọn, quét, ghi report HTML, **upload report lên S3 Upload Tool** và mở bằng Chrome kèm **trang QR** của link:
 
 ```powershell
-[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072; & ([scriptblock]::Create((irm https://raw.githubusercontent.com/ynguyengravity/setup-github-runner/win-scan/scan.ps1))) -Clean -Yes -Open
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072; & ([scriptblock]::Create((irm https://raw.githubusercontent.com/ynguyengravity/setup-github-runner/win-scan/scan.ps1))) -Clean -Yes -Upload -Open
 ```
 
 - Thứ tự: dọn trước, quét sau, nên report và snapshot phản ánh trạng thái sau khi dọn; report có mục **Đã dọn** và tự so với snapshot gần nhất trước hôm nay.
 - Phần đầu bật TLS 1.2 (cần cho Windows cũ, vô hại với Windows mới). Dạng `& ([scriptblock]::Create(...))` cho phép truyền tham số và không làm bẩn session.
-- Muốn đổi hành vi, thêm hoặc bớt tham số ở cuối lệnh theo bảng dưới (ví dụ bỏ `-Yes` để được hỏi `y/N` trước khi xoá).
+- Sau khi upload xong, script in link và mở thêm một tab chứa **mã QR của link**: quét bằng điện thoại để xem report. Link được lưu cạnh report trong `qr-<ngày>_<giờ>.html`.
+- Muốn đổi hành vi, thêm hoặc bớt tham số ở cuối lệnh theo bảng dưới (ví dụ bỏ `-Yes` để được hỏi `y/N` trước khi xoá, bỏ `-Upload` để không gửi gì ra ngoài).
 - GitHub cache link raw khoảng 5 phút sau mỗi lần push. Muốn cố định một phiên bản, thay `win-scan` trong link bằng mã commit đầy đủ.
 
 | Tham số | Ý nghĩa | Mặc định |
@@ -31,6 +32,8 @@ Mở PowerShell bằng quyền Administrator (để đọc được nhiều thư
 | `-DryRun` | Chỉ đo dung lượng sẽ giải phóng, không xoá gì (cùng `-Clean`) | tắt |
 | `-Yes` | Không hỏi xác nhận (cùng `-Clean`) | tắt |
 | `-NoScan` | Chỉ dọn, bỏ qua bước quét ổ đĩa (cùng `-Clean`) | tắt |
+| `-Upload` | Sau khi quét xong, upload file report HTML lên công cụ S3 Upload rồi tạo trang QR của link (xem *Dữ liệu và quyền riêng tư*) | tắt |
+| `-UploadUrl` | Địa chỉ công cụ upload (`POST <địa chỉ>/api/upload`) | `https://s3-upload-tool.box.gravity.codes` |
 | `-ShowMinMB` | Chỉ hiện thay đổi từ mức này trở lên | 50 |
 | `-KeepMinMB` | Chỉ lưu thư mục từ mức này trở lên vào snapshot và report. Nhỏ hơn thì chi tiết hơn, file lớn hơn | 1 |
 | `-FileMinMB` | Ghi lại từng file từ mức này trở lên (tối đa 3000 file lớn nhất) | 20 |
@@ -93,7 +96,9 @@ Các lớp bảo vệ:
 
 ## Dữ liệu và quyền riêng tư
 
-- Script chỉ đọc kích thước thư mục. Không gửi dữ liệu đi đâu; kết nối mạng duy nhất là lúc tải `scan.ps1`.
+- Mặc định script chỉ đọc kích thước, ngày sửa và tên thư mục/file. Không gửi gì đi đâu; kết nối mạng duy nhất là lúc tải `scan.ps1`.
+- **Chỉ khi có `-Upload`**, script gửi đúng một file: report HTML vừa tạo, tới `-UploadUrl` (mặc định `https://s3-upload-tool.box.gravity.codes`). File được lưu trên S3 ở `.../uploads/<mã ngẫu nhiên>/mornintor/<tên máy>/<ngày_giờ>.html` và **ai có link đều xem được, không cần đăng nhập**. Report chứa đường dẫn thư mục và tên file trên máy (tên user, tên project), nên đừng chia sẻ link ra ngoài. Snapshot không được upload.
+- Mã QR được tạo ngay trên máy bằng JavaScript trong trang `qr-*.html`; link không gửi cho dịch vụ QR nào.
 - Snapshot (`data\<ngày>.tsv`, 1 file/ngày, giữ 90 ngày) và report nằm trong `-StateDir`. Chạy lại cùng ngày thì ghi đè snapshot của ngày đó và so với ngày trước (muốn so với một ngày cụ thể: `-Vs 2026-12-08`). Snapshot định dạng cũ (chỉ có thư mục >= 10 MB) vẫn đọc được; phần không có dữ liệu để so sánh hiện `—` thay vì số bịa ra.
 - Máy tạm thời/ephemeral (vd. runner GitHub-hosted) mất `-StateDir` sau mỗi job nên luôn là "lần đầu". Trỏ `-StateDir` tới ổ cố định nếu muốn so sánh.
 
@@ -119,4 +124,6 @@ Các lớp bảo vệ:
 
 ✅ **Giao diện report** (JavaScript) còn được thử trong Chrome trên dữ liệu thật và dữ liệu giả lập ~15.000 thư mục: mở/đóng/sắp xếp/lọc/tìm kiếm/bàn phím/chuyển tab/màn hình hẹp, tên file có ký tự đặc biệt, đường dẫn UNC, snapshot cũ; mở hoặc đóng tất cả khoảng 5 ms. Mã C# và PowerShell cũng được một lượt review độc lập, không thấy lỗi biên dịch.
 
-⚠️ **Chưa kiểm chứng trên Windows:** tab **Thay đổi** khi script tự so hai snapshot do chính nó ghi (mới thử bằng dữ liệu ghép tay), các mục `-Clean` ngoài `npm` (`temp`, `chrome-model`, `firefox-cache`, `wu`, `devcache`, `hibernate`), và mở report bằng `-Open`. Script được viết trên macOS không có PowerShell, nên lần đầu dùng `-Clean` trên máy mới hãy chạy `-Clean -DryRun -NoScan` để xem trước. Nếu có lỗi, dán nguyên thông báo lỗi để sửa.
+✅ **Upload và QR (kiểm chứng ở phía macOS):** công cụ upload nhận đúng body multipart kiểu .NET `HttpClient` (đã gửi thử bằng byte y hệt, file 8 MB vẫn nhận); trang QR chạy trong Chrome và **ảnh chụp trang được quét ra đúng URL** bằng bộ giải mã QR của macOS (85/85 mã thử, phiên bản 1-13, đủ 8 mặt nạ).
+
+⚠️ **Chưa kiểm chứng trên Windows:** hàm upload `Send-Report` (viết bằng `HttpClient`, chưa chạy trên PowerShell thật), tab **Thay đổi** khi script tự so hai snapshot do chính nó ghi (mới thử bằng dữ liệu ghép tay), các mục `-Clean` ngoài `npm` (`temp`, `chrome-model`, `firefox-cache`, `wu`, `devcache`, `hibernate`), và mở report bằng `-Open`. Script được viết trên macOS không có PowerShell, nên lần đầu dùng `-Clean` trên máy mới hãy chạy `-Clean -DryRun -NoScan` để xem trước. Nếu có lỗi, dán nguyên thông báo lỗi để sửa.

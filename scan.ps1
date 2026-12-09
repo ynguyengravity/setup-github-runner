@@ -48,6 +48,13 @@
 .PARAMETER NoScan
   Chỉ dọn, bỏ qua bước quét ổ đĩa (nhanh). Report chỉ có mục "Đã dọn" (dùng cùng -Clean).
 
+.PARAMETER Upload
+  Sau khi quét xong, upload file report HTML lên công cụ S3 Upload (-UploadUrl) rồi tạo trang QR của link để mở bằng điện thoại.
+  Ai có link đều xem được report (có tên thư mục và file trên máy). Chỉ upload khi có tham số này.
+
+.PARAMETER UploadUrl
+  Địa chỉ công cụ S3 Upload (POST <địa chỉ>/api/upload). Mặc định: https://s3-upload-tool.box.gravity.codes
+
 .PARAMETER ShowMinMB
   Chỉ hiển thị thay đổi từ mức này trở lên (MB).
 
@@ -73,6 +80,8 @@ param(
     [switch]$DryRun,
     [switch]$Yes,
     [switch]$NoScan,
+    [switch]$Upload,
+    [string]$UploadUrl = 'https://s3-upload-tool.box.gravity.codes',
     [double]$ShowMinMB = 50,
     [double]$KeepMinMB = 1,
     [double]$FileMinMB = 20,
@@ -1935,6 +1944,357 @@ function Build-CleanOnlyHtml($cr, $runDate) {
     return (Get-HtmlDoc $title $B)
 }
 
+# ---------------------------------------------------------------- upload report + trang QR (-Upload)
+# Trang QR: HTML tự chứa, mã QR tạo bằng JavaScript ngay trong trang (không gọi dịch vụ QR bên ngoài). Dữ liệu ở __DATA__, tiêu đề ở __TITLE__.
+$QrPage = @'
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>__TITLE__</title>
+<style>
+:root{--bg:#fafaf9;--fg:#1c1917;--muted:#78716c;--card:#fff;--line:#e7e5e4;--accent:#2563eb;--warn-bg:#fef3c7;--warn-fg:#92400e}
+@media (prefers-color-scheme:dark){:root{--bg:#171412;--fg:#f5f5f4;--muted:#a8a29e;--card:#201c1a;--line:#3a3532;--accent:#60a5fa;--warn-bg:#3b2f10;--warn-fg:#fcd34d}}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,"Segoe UI",sans-serif;padding:16px}
+main{width:100%;max-width:440px;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:24px;text-align:center}
+h1{font-size:18px;margin:0 0 2px}
+.sub{color:var(--muted);font-size:13px;margin:0 0 16px}
+#qr{width:min(100%,340px);margin:0 auto;border-radius:8px;overflow:hidden;border:1px solid var(--line)}
+#qr svg{display:block;width:100%;height:auto}
+.hint{margin:14px 0 6px}
+.url{word-break:break-all;font:12.5px Consolas,"Cascadia Mono",monospace;margin:6px 0 12px}
+a{color:var(--accent)}
+button{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:6px;padding:6px 14px;cursor:pointer}
+button:hover{background:var(--bg)}
+.warn{background:var(--warn-bg);color:var(--warn-fg);border-radius:8px;padding:8px 12px;margin:16px 0 0;font-size:13px;text-align:left}
+</style>
+</head>
+<body>
+<main>
+  <h1 id="t"></h1>
+  <p class="sub" id="meta"></p>
+  <div id="qr"></div>
+  <p class="hint">Quét bằng điện thoại để mở report.</p>
+  <div class="url"><a id="u" target="_blank" rel="noopener"></a></div>
+  <button id="copy">Sao chép link</button>
+  <div class="warn">Ai có link này đều xem được report (có tên thư mục và file trên máy). Không chia sẻ ra ngoài.</div>
+</main>
+<script id="data" type="application/json">__DATA__</script>
+<script>
+// Bộ mã hoá QR tối giản: chế độ byte, ECC mức M, tự chọn phiên bản 1-40 và mặt nạ.
+// Theo ISO/IEC 18004. Hai bảng ECC_PER_BLOCK / NUM_BLOCKS (mức M) là dữ liệu chuẩn của tiêu chuẩn,
+// chép từ Project Nayuki QR Code generator (MIT License, https://www.nayuki.io/page/qr-code-generator-library).
+var Qr = (function () {
+  'use strict';
+  var ECC_PER_BLOCK = [-1, 10, 16, 26, 18, 24, 16, 18, 22, 22, 26, 30, 22, 22, 24, 24, 28, 28, 26, 26, 26, 26, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28];
+  var NUM_BLOCKS = [-1, 1, 1, 1, 2, 2, 4, 4, 4, 5, 5, 5, 8, 9, 9, 10, 10, 11, 13, 14, 16, 17, 17, 18, 20, 21, 23, 25, 26, 28, 29, 31, 33, 35, 37, 38, 40, 43, 45, 47, 49];
+
+  function utf8(s) {
+    var out = [];
+    for (var i = 0; i < s.length; i++) {
+      var c = s.charCodeAt(i);
+      if (c >= 0xD800 && c < 0xDC00 && i + 1 < s.length) { c = 0x10000 + ((c - 0xD800) << 10) + (s.charCodeAt(++i) - 0xDC00); }
+      if (c < 0x80) out.push(c);
+      else if (c < 0x800) out.push(0xC0 | (c >> 6), 0x80 | (c & 63));
+      else if (c < 0x10000) out.push(0xE0 | (c >> 12), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+      else out.push(0xF0 | (c >> 18), 0x80 | ((c >> 12) & 63), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+    }
+    return out;
+  }
+
+  function numRawDataModules(ver) {
+    var r = (16 * ver + 128) * ver + 64;
+    if (ver >= 2) {
+      var na = Math.floor(ver / 7) + 2;
+      r -= (25 * na - 10) * na - 55;
+      if (ver >= 7) r -= 36;
+    }
+    return r;
+  }
+  function numDataCodewords(ver) {
+    return Math.floor(numRawDataModules(ver) / 8) - ECC_PER_BLOCK[ver] * NUM_BLOCKS[ver];
+  }
+
+  function gfMul(x, y) {
+    var z = 0;
+    for (var i = 7; i >= 0; i--) {
+      z = (z << 1) ^ ((z >>> 7) * 0x11D);
+      z ^= ((y >>> i) & 1) * x;
+    }
+    return z;
+  }
+  function rsDivisor(degree) {
+    var res = [];
+    for (var i = 0; i < degree - 1; i++) res.push(0);
+    res.push(1);
+    var root = 1;
+    for (var k = 0; k < degree; k++) {
+      for (var j = 0; j < res.length; j++) {
+        res[j] = gfMul(res[j], root);
+        if (j + 1 < res.length) res[j] ^= res[j + 1];
+      }
+      root = gfMul(root, 2);
+    }
+    return res;
+  }
+  function rsRemainder(data, divisor) {
+    var res = divisor.map(function () { return 0; });
+    data.forEach(function (b) {
+      var factor = b ^ res.shift();
+      res.push(0);
+      divisor.forEach(function (coef, i) { res[i] ^= gfMul(coef, factor); });
+    });
+    return res;
+  }
+
+  function addEccAndInterleave(data, ver) {
+    var nb = NUM_BLOCKS[ver], eccLen = ECC_PER_BLOCK[ver];
+    var raw = Math.floor(numRawDataModules(ver) / 8);
+    var numShort = nb - raw % nb, shortLen = Math.floor(raw / nb);
+    var blocks = [], div = rsDivisor(eccLen);
+    for (var i = 0, k = 0; i < nb; i++) {
+      var dat = data.slice(k, k + shortLen - eccLen + (i < numShort ? 0 : 1));
+      k += dat.length;
+      var ecc = rsRemainder(dat, div);
+      if (i < numShort) dat.push(0);
+      blocks.push(dat.concat(ecc));
+    }
+    var out = [];
+    for (var x = 0; x < blocks[0].length; x++) {
+      blocks.forEach(function (block, j) {
+        if (x !== shortLen - eccLen || j >= numShort) out.push(block[x]);
+      });
+    }
+    return out;
+  }
+
+  function alignPositions(ver, size) {
+    if (ver === 1) return [];
+    var n = Math.floor(ver / 7) + 2;
+    var step = ver === 32 ? 26 : Math.ceil((ver * 4 + 4) / (n * 2 - 2)) * 2;
+    var res = [6];
+    for (var pos = size - 7; res.length < n; pos -= step) res.splice(1, 0, pos);
+    return res;
+  }
+
+  function encode(text) {
+    var bytes = utf8(text), ver, capBits = 0;
+    for (ver = 1; ver <= 40; ver++) {
+      capBits = numDataCodewords(ver) * 8;
+      if (4 + (ver <= 9 ? 8 : 16) + bytes.length * 8 <= capBits) break;
+    }
+    if (ver > 40) throw new Error('Dữ liệu quá dài cho mã QR');
+
+    var bits = [];
+    function put(val, len) { for (var i = len - 1; i >= 0; i--) bits.push((val >>> i) & 1); }
+    put(4, 4);
+    put(bytes.length, ver <= 9 ? 8 : 16);
+    bytes.forEach(function (b) { put(b, 8); });
+    put(0, Math.min(4, capBits - bits.length));
+    put(0, (8 - bits.length % 8) % 8);
+    for (var pad = 0xEC; bits.length < capBits; pad ^= 0xEC ^ 0x11) put(pad, 8);
+    var data = [];
+    for (var i = 0; i < bits.length; i += 8) {
+      var v = 0;
+      for (var j = 0; j < 8; j++) v = (v << 1) | bits[i + j];
+      data.push(v);
+    }
+    var codewords = addEccAndInterleave(data, ver);
+
+    var size = ver * 4 + 17, mod = [], fn = [];
+    for (var y = 0; y < size; y++) { mod.push(new Array(size).fill(false)); fn.push(new Array(size).fill(false)); }
+    function setFn(x, y2, dark) { mod[y2][x] = dark; fn[y2][x] = true; }
+
+    for (var t = 0; t < size; t++) { setFn(6, t, t % 2 === 0); setFn(t, 6, t % 2 === 0); }
+    function finder(cx, cy) {
+      for (var dy = -4; dy <= 4; dy++) for (var dx = -4; dx <= 4; dx++) {
+        var d = Math.max(Math.abs(dx), Math.abs(dy)), xx = cx + dx, yy = cy + dy;
+        if (xx >= 0 && xx < size && yy >= 0 && yy < size) setFn(xx, yy, d !== 2 && d !== 4);
+      }
+    }
+    finder(3, 3); finder(size - 4, 3); finder(3, size - 4);
+    var ap = alignPositions(ver, size), na = ap.length;
+    for (var a = 0; a < na; a++) for (var b2 = 0; b2 < na; b2++) {
+      if ((a === 0 && b2 === 0) || (a === 0 && b2 === na - 1) || (a === na - 1 && b2 === 0)) continue;
+      for (var dy2 = -2; dy2 <= 2; dy2++) for (var dx2 = -2; dx2 <= 2; dx2++) setFn(ap[a] + dx2, ap[b2] + dy2, Math.max(Math.abs(dx2), Math.abs(dy2)) !== 1);
+    }
+    function bit(x, i) { return ((x >>> i) & 1) !== 0; }
+    function formatBits(mask) {
+      var d = (0 << 3) | mask, rem = d;               // mức M có mã 0
+      for (var i2 = 0; i2 < 10; i2++) rem = (rem << 1) ^ ((rem >>> 9) * 0x537);
+      var bs = ((d << 10) | rem) ^ 0x5412;
+      for (var k = 0; k <= 5; k++) setFn(8, k, bit(bs, k));
+      setFn(8, 7, bit(bs, 6)); setFn(8, 8, bit(bs, 7)); setFn(7, 8, bit(bs, 8));
+      for (var k2 = 9; k2 < 15; k2++) setFn(14 - k2, 8, bit(bs, k2));
+      for (var k3 = 0; k3 < 8; k3++) setFn(size - 1 - k3, 8, bit(bs, k3));
+      for (var k4 = 8; k4 < 15; k4++) setFn(8, size - 15 + k4, bit(bs, k4));
+      setFn(8, size - 8, true);
+    }
+    formatBits(0);
+    if (ver >= 7) {
+      var rem = ver;
+      for (var q = 0; q < 12; q++) rem = (rem << 1) ^ ((rem >>> 11) * 0x1F25);
+      var vb = (ver << 12) | rem;
+      for (var m = 0; m < 18; m++) {
+        var col = bit(vb, m), aa = size - 11 + m % 3, bb = Math.floor(m / 3);
+        setFn(aa, bb, col); setFn(bb, aa, col);
+      }
+    }
+
+    // đặt codeword theo đường zigzag
+    var bi = 0;
+    for (var right = size - 1; right >= 1; right -= 2) {
+      if (right === 6) right = 5;
+      for (var vert = 0; vert < size; vert++) for (var jj = 0; jj < 2; jj++) {
+        var x2 = right - jj, upward = ((right + 1) & 2) === 0, y2 = upward ? size - 1 - vert : vert;
+        if (!fn[y2][x2] && bi < codewords.length * 8) { mod[y2][x2] = bit(codewords[bi >>> 3], 7 - (bi & 7)); bi++; }
+      }
+    }
+
+    function applyMask(mask) {
+      for (var y3 = 0; y3 < size; y3++) for (var x3 = 0; x3 < size; x3++) {
+        var inv;
+        switch (mask) {
+          case 0: inv = (x3 + y3) % 2 === 0; break;
+          case 1: inv = y3 % 2 === 0; break;
+          case 2: inv = x3 % 3 === 0; break;
+          case 3: inv = (x3 + y3) % 3 === 0; break;
+          case 4: inv = (Math.floor(x3 / 3) + Math.floor(y3 / 2)) % 2 === 0; break;
+          case 5: inv = x3 * y3 % 2 + x3 * y3 % 3 === 0; break;
+          case 6: inv = (x3 * y3 % 2 + x3 * y3 % 3) % 2 === 0; break;
+          default: inv = ((x3 + y3) % 2 + x3 * y3 % 3) % 2 === 0;
+        }
+        if (!fn[y3][x3] && inv) mod[y3][x3] = !mod[y3][x3];
+      }
+    }
+    function addHistory(run, h) { if (h[0] === 0) run += size; h.pop(); h.unshift(run); }
+    function countPatterns(h) {
+      var n = h[1], core = n > 0 && h[2] === n && h[3] === n * 3 && h[4] === n && h[5] === n;
+      return (core && h[0] >= n * 4 && h[6] >= n ? 1 : 0) + (core && h[6] >= n * 4 && h[0] >= n ? 1 : 0);
+    }
+    function terminate(color, run, h) {
+      if (color) { addHistory(run, h); run = 0; }
+      run += size;
+      addHistory(run, h);
+      return countPatterns(h);
+    }
+    function penalty() {
+      var res = 0, x4, y4;
+      for (y4 = 0; y4 < size; y4++) {
+        var rc = false, rx = 0, h = [0, 0, 0, 0, 0, 0, 0];
+        for (x4 = 0; x4 < size; x4++) {
+          if (mod[y4][x4] === rc) { rx++; if (rx === 5) res += 3; else if (rx > 5) res++; }
+          else { addHistory(rx, h); if (!rc) res += countPatterns(h) * 40; rc = mod[y4][x4]; rx = 1; }
+        }
+        res += terminate(rc, rx, h) * 40;
+      }
+      for (x4 = 0; x4 < size; x4++) {
+        var rc2 = false, ry = 0, h2 = [0, 0, 0, 0, 0, 0, 0];
+        for (y4 = 0; y4 < size; y4++) {
+          if (mod[y4][x4] === rc2) { ry++; if (ry === 5) res += 3; else if (ry > 5) res++; }
+          else { addHistory(ry, h2); if (!rc2) res += countPatterns(h2) * 40; rc2 = mod[y4][x4]; ry = 1; }
+        }
+        res += terminate(rc2, ry, h2) * 40;
+      }
+      for (y4 = 0; y4 < size - 1; y4++) for (x4 = 0; x4 < size - 1; x4++) {
+        var c = mod[y4][x4];
+        if (c === mod[y4][x4 + 1] && c === mod[y4 + 1][x4] && c === mod[y4 + 1][x4 + 1]) res += 3;
+      }
+      var dark = 0;
+      mod.forEach(function (row) { row.forEach(function (v) { if (v) dark++; }); });
+      var total = size * size;
+      res += (Math.ceil(Math.abs(dark * 20 - total * 10) / total) - 1) * 10;
+      return res;
+    }
+
+    var best = 0, minPen = Infinity;
+    for (var mk = 0; mk < 8; mk++) {
+      applyMask(mk); formatBits(mk);
+      var p = penalty();
+      if (p < minPen) { best = mk; minPen = p; }
+      applyMask(mk);
+    }
+    applyMask(best); formatBits(best);
+    return { version: ver, size: size, mask: best, modules: mod };
+  }
+
+  // SVG: vùng yên tĩnh 4 module, mỗi module tối là một ô vuông trong một <path>
+  function toSvg(qr, border) {
+    border = border === undefined ? 4 : border;
+    var d = [], s = qr.size;
+    for (var y = 0; y < s; y++) for (var x = 0; x < s; x++) {
+      if (qr.modules[y][x]) d.push('M' + (x + border) + ',' + (y + border) + 'h1v1h-1z');
+    }
+    var n = s + border * 2;
+    return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' + n + ' ' + n + '" shape-rendering="crispEdges">' +
+      '<rect width="100%" height="100%" fill="#fff"/><path d="' + d.join('') + '" fill="#000"/></svg>';
+  }
+  return { encode: encode, toSvg: toSvg };
+})();
+
+(function () {
+  var D = JSON.parse(document.getElementById('data').textContent);
+  document.getElementById('t').textContent = D.title;
+  document.getElementById('meta').textContent = D.machine + ' - ' + D.when;
+  var a = document.getElementById('u');
+  a.textContent = D.url; a.href = D.url;
+  try { document.getElementById('qr').innerHTML = Qr.toSvg(Qr.encode(D.url), 4); }
+  catch (e) { document.getElementById('qr').textContent = 'Không tạo được QR: ' + e.message; }
+  var b = document.getElementById('copy');
+  b.addEventListener('click', function () {
+    function done() { var t = b.textContent; b.textContent = 'Đã chép \u2713'; setTimeout(function () { b.textContent = t; }, 1200); }
+    function fallback() {
+      var ta = document.createElement('textarea'); ta.value = D.url; ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.select();
+      try { document.execCommand('copy'); done(); } catch (e) { window.prompt('Sao chép (Ctrl+C):', D.url); }
+      document.body.removeChild(ta);
+    }
+    if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(D.url).then(done, fallback); else fallback();
+  });
+})();
+</script>
+</body>
+</html>
+'@
+
+function Get-SafeName([string]$s) {
+    $r = $s -replace '[^A-Za-z0-9._-]', '_'
+    if (-not $r) { return 'unknown' }
+    return $r
+}
+
+# POST multipart tới <endpoint>/api/upload (trường file_0 + path_0). Trả về link của file đã upload.
+function Send-Report([string]$file, [string]$endpoint, [string]$remotePath) {
+    Add-Type -AssemblyName System.Net.Http
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072
+    $client = New-Object System.Net.Http.HttpClient
+    $client.Timeout = [TimeSpan]::FromMinutes(5)
+    $form = New-Object System.Net.Http.MultipartFormDataContent
+    try {
+        $bytes = [IO.File]::ReadAllBytes($file)
+        $part = New-Object System.Net.Http.ByteArrayContent -ArgumentList (, $bytes)
+        $part.Headers.ContentType = New-Object System.Net.Http.Headers.MediaTypeHeaderValue('text/html')
+        $form.Add($part, 'file_0', [IO.Path]::GetFileName($file))
+        $form.Add((New-Object System.Net.Http.StringContent($remotePath)), 'path_0')
+        $resp = $client.PostAsync($endpoint.TrimEnd('/') + '/api/upload', $form).GetAwaiter().GetResult()
+        $text = $resp.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+        if (-not $resp.IsSuccessStatusCode) { throw ('máy chủ trả về ' + [int]$resp.StatusCode + ': ' + $text) }
+        $url = [string]((ConvertFrom-Json $text).files[0].url)
+        if (-not $url.StartsWith('https://')) { throw ('phản hồi không có link hợp lệ: ' + $text) }
+        return $url
+    } finally {
+        $form.Dispose()
+        $client.Dispose()
+    }
+}
+
+function Build-QrPage([string]$url, [string]$title, [string]$machine, [string]$when) {
+    $json = '{"url":' + (ConvertTo-JsStr $url) + ',"title":' + (ConvertTo-JsStr $title) + ',"machine":' + (ConvertTo-JsStr $machine) + ',"when":' + (ConvertTo-JsStr $when) + '}'
+    return $QrPage.Replace('__TITLE__', (Get-Html $title)).Replace('__DATA__', $json)
+}
+
 # ---------------------------------------------------------------- main
 if (-not $StateDir) {
     $base = [Environment]::GetFolderPath('LocalApplicationData')
@@ -2134,6 +2494,25 @@ if ($new) {
 }
 Write-Host ('Report HTML: ' + $outFile)
 if ($new -and -not $NoSave) { Write-Host ('Snapshot: ' + $dataDir) }
+
+$qrFile = $null
+if ($Upload) {
+    try {
+        $stamp = (Get-Date).ToString('yyyy-MM-dd_HHmm', $inv)
+        $machine = Get-SafeName $env:COMPUTERNAME
+        Write-Host 'Đang upload report...'
+        $uploadedUrl = Send-Report $outFile $UploadUrl ('mornintor/' + $machine + '/' + $stamp + '.html')
+        Write-Host ('Report đã upload: ' + $uploadedUrl)
+        $qrFile = Join-Path ([IO.Path]::GetDirectoryName($outFile)) ('qr-' + $stamp + '.html')
+        $qrTitle = 'Report ổ đĩa - ' + $runDate.ToString('yyyy-MM-dd', $inv)
+        [IO.File]::WriteAllText($qrFile, (Build-QrPage $uploadedUrl $qrTitle $machine ((Get-Date).ToString('yyyy-MM-dd HH:mm', $inv))), $utf8)
+        Write-Host ('Trang QR (quét bằng điện thoại): ' + $qrFile)
+    } catch {
+        $qrFile = $null
+        Write-Warning ('Không upload được report: ' + $_.Exception.Message)
+    }
+}
+
 if ($Open) {
     # ưu tiên Chrome, không thấy thì mở bằng trình duyệt mặc định
     $candidates = @()
@@ -2143,15 +2522,21 @@ if ($Open) {
     }
     $candidates += "$env:ProgramFiles\Google\Chrome\Application\chrome.exe", "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe", "$env:LOCALAPPDATA\Google\Chrome\Application\chrome.exe"
     $chrome = $candidates | Where-Object { $_ -and [IO.File]::Exists($_) } | Select-Object -First 1
-    try {
-        if ($chrome) {
-            Start-Process -FilePath $chrome -ArgumentList ('"' + $outFile + '"')
-        } else {
-            Write-Warning 'Không thấy Chrome, mở bằng trình duyệt mặc định.'
-            Start-Process -FilePath $outFile
+    # trang QR mở sau cùng để tab QR hiện lên trên
+    $targets = @($outFile)
+    if ($qrFile) { $targets += $qrFile }
+    if (-not $chrome) { Write-Warning 'Không thấy Chrome, mở bằng trình duyệt mặc định.' }
+    foreach ($t in $targets) {
+        try {
+            if ($chrome) {
+                Start-Process -FilePath $chrome -ArgumentList ('"' + $t + '"')
+            } else {
+                Start-Process -FilePath $t
+            }
+            Start-Sleep -Milliseconds 700
+        } catch {
+            Write-Warning ('Không mở được trình duyệt: ' + $_.Exception.Message)
         }
-    } catch {
-        Write-Warning ('Không mở được trình duyệt: ' + $_.Exception.Message)
     }
 }
 Write-Output $outFile
