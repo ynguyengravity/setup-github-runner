@@ -34,7 +34,7 @@ Dùng:  bash scan.sh [tuỳ chọn]
 MẶC ĐỊNH (không cần tuỳ chọn nào) script làm đủ 4 bước:
   1. DỌN các mục mặc định (cache npm/Firefox/Homebrew, model AI của Chrome, temp cũ) và XOÁ LUÔN, KHÔNG HỎI;
   2. quét ổ đĩa, so với lần trước, ghi report HTML;
-  3. UPLOAD report lên công cụ S3 Upload (ai có link đều xem được) và tạo trang QR;
+  3. UPLOAD report lên công cụ S3 Upload (ai có link đều xem được), hiện mã QR của link ngay trên terminal và tạo thêm trang QR;
   4. MỞ report (và trang QR) bằng Chrome.
 Tắt từng bước bằng --no-clean, --no-upload, --no-open; muốn được hỏi y/N trước khi xoá thì dùng --ask.
 (--clean, --yes, --upload, --open vẫn dùng được nhưng là mặc định rồi.)
@@ -68,8 +68,9 @@ Tắt từng bước bằng --no-clean, --no-upload, --no-open; muốn được 
   --no-scan            Chỉ dọn, bỏ qua bước quét ổ đĩa (nhanh). Report chỉ có mục "Đã dọn".
 
   --upload / --no-upload
-                       Sau khi quét xong, upload report HTML lên công cụ S3 Upload (--upload-url) rồi tạo trang QR của link
-                       để mở bằng điện thoại. Ai có link đều xem được report (có tên thư mục và file trên máy). Mặc định: upload.
+                       Sau khi quét xong, upload report HTML lên công cụ S3 Upload (--upload-url), hiện mã QR của link ngay trên
+                       terminal (cần cửa sổ rộng từ 57 cột, cao từ 27 dòng) và tạo thêm trang QR để mở bằng điện thoại.
+                       Ai có link đều xem được report (có tên thư mục và file trên máy). Mặc định: upload.
   --upload-url URL     Địa chỉ công cụ S3 Upload (POST <địa chỉ>/api/upload). Mặc định: https://s3-upload-tool.box.gravity.codes
 
   --show-min-mb N      Chỉ hiển thị thay đổi từ mức này trở lên (MB). Mặc định 50.
@@ -229,7 +230,7 @@ write_embedded() {
 cat >"$WORK/scan.pl" <<'MORNINTOR_PERL_EOF'
 #!/usr/bin/perl
 # Bộ quét và dựng report cho scan.sh (macOS). Chỉ dùng module lõi của perl có sẵn trên macOS.
-# Chế độ: scan (quét + so sánh + report), clean-only (report chỉ có kết quả dọn), qr (trang QR).
+# Chế độ: scan (quét + so sánh + report), clean-only (report chỉ có kết quả dọn), qr (trang QR), qrtext (mã QR in ra terminal).
 # Mọi chuỗi trong file này là chuỗi byte UTF-8 (không dùng "use utf8"), nên đường dẫn của macOS đi qua nguyên vẹn.
 use strict;
 use warnings;
@@ -271,6 +272,8 @@ GetOptions(
     'url=s'         => \$o{url},
     'title=s'       => \$o{title},
     'when=s'        => \$o{when},
+    'cols=i'        => \$o{cols},
+    'rows=i'        => \$o{rows},
 ) or die "Tham số không hợp lệ\n";
 
 # axios bị cài mã độc ngày 2026-03-31 (đã bị npm gỡ): 1.14.1 và 0.30.4, kéo theo plain-crypto-js@4.2.1 (RAT).
@@ -370,6 +373,328 @@ sub fill_template {
     die "Template không có chỗ __TITLE__\n" if $j < 0;
     substr($tpl, $j, 9) = $t;
     return $tpl;
+}
+
+# ---------------------------------------------------------------- mã QR in ra terminal
+# Port của bộ mã hoá QR trong trang QR (qr.html): chế độ byte, ECC mức M, tự chọn phiên bản 1-40 và mặt nạ (ISO/IEC 18004).
+# Hai bảng dưới là dữ liệu chuẩn của tiêu chuẩn, chép từ Project Nayuki QR Code generator (MIT License).
+my @QR_ECC_PER_BLOCK = (-1, 10, 16, 26, 18, 24, 16, 18, 22, 22, 26, 30, 22, 22, 24, 24, 28, 28, 26, 26, 26, 26, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28);
+my @QR_NUM_BLOCKS = (-1, 1, 1, 1, 2, 2, 4, 4, 4, 5, 5, 5, 8, 9, 9, 10, 10, 11, 13, 14, 16, 17, 17, 18, 20, 21, 23, 25, 26, 28, 29, 31, 33, 35, 37, 38, 40, 43, 45, 47, 49);
+
+sub qr_raw_modules {
+    my ($ver) = @_;
+    my $r = (16 * $ver + 128) * $ver + 64;
+    if ($ver >= 2) {
+        my $na = int($ver / 7) + 2;
+        $r -= (25 * $na - 10) * $na - 55;
+        $r -= 36 if $ver >= 7;
+    }
+    return $r;
+}
+
+sub qr_data_codewords {
+    my ($ver) = @_;
+    return int(qr_raw_modules($ver) / 8) - $QR_ECC_PER_BLOCK[$ver] * $QR_NUM_BLOCKS[$ver];
+}
+
+sub qr_gf_mul {
+    my ($x, $y) = @_;
+    my $z = 0;
+    for (my $i = 7; $i >= 0; $i--) {
+        $z = ($z << 1) ^ (($z >> 7) * 0x11D);
+        $z ^= (($y >> $i) & 1) * $x;
+    }
+    return $z;
+}
+
+sub qr_rs_divisor {
+    my ($degree) = @_;
+    my @res = ((0) x ($degree - 1), 1);
+    my $root = 1;
+    for (1 .. $degree) {
+        for my $j (0 .. $#res) {
+            $res[$j] = qr_gf_mul($res[$j], $root);
+            $res[$j] ^= $res[$j + 1] if $j < $#res;
+        }
+        $root = qr_gf_mul($root, 2);
+    }
+    return \@res;
+}
+
+sub qr_rs_remainder {
+    my ($data, $divisor) = @_;
+    my @res = (0) x scalar(@$divisor);
+    for my $b (@$data) {
+        my $factor = $b ^ shift(@res);
+        push @res, 0;
+        $res[$_] ^= qr_gf_mul($divisor->[$_], $factor) for 0 .. $#$divisor;
+    }
+    return \@res;
+}
+
+sub qr_interleave {
+    my ($data, $ver) = @_;
+    my $nb = $QR_NUM_BLOCKS[$ver];
+    my $ecc_len = $QR_ECC_PER_BLOCK[$ver];
+    my $raw = int(qr_raw_modules($ver) / 8);
+    my $num_short = $nb - $raw % $nb;
+    my $short_len = int($raw / $nb);
+    my $div = qr_rs_divisor($ecc_len);
+    my @blocks;
+    my $k = 0;
+    for my $i (0 .. $nb - 1) {
+        my $len = $short_len - $ecc_len + ($i < $num_short ? 0 : 1);
+        my @dat = @{$data}[$k .. $k + $len - 1];
+        $k += $len;
+        my $ecc = qr_rs_remainder(\@dat, $div);
+        push @dat, 0 if $i < $num_short;
+        push @blocks, [@dat, @$ecc];
+    }
+    my @out;
+    for my $x (0 .. $#{$blocks[0]}) {
+        for my $j (0 .. $#blocks) {
+            push @out, $blocks[$j][$x] if $x != $short_len - $ecc_len || $j >= $num_short;
+        }
+    }
+    return \@out;
+}
+
+sub qr_align_positions {
+    my ($ver, $size) = @_;
+    return () if $ver == 1;
+    my $n = int($ver / 7) + 2;
+    my $d = $n * 2 - 2;
+    my $step = $ver == 32 ? 26 : int(($ver * 4 + 4 + $d - 1) / $d) * 2;
+    my @res = (6);
+    for (my $pos = $size - 7; @res < $n; $pos -= $step) { splice(@res, 1, 0, $pos); }
+    return @res;
+}
+
+sub qr_penalty {
+    my ($mod, $size) = @_;
+    my $add_history = sub {
+        my ($run, $h) = @_;
+        $run += $size if $h->[0] == 0;
+        pop @$h;
+        unshift @$h, $run;
+    };
+    my $count = sub {
+        my ($h) = @_;
+        my $n = $h->[1];
+        my $core = $n > 0 && $h->[2] == $n && $h->[3] == $n * 3 && $h->[4] == $n && $h->[5] == $n;
+        return (($core && $h->[0] >= $n * 4 && $h->[6] >= $n) ? 1 : 0) + (($core && $h->[6] >= $n * 4 && $h->[0] >= $n) ? 1 : 0);
+    };
+    my $terminate = sub {
+        my ($color, $run, $h) = @_;
+        if ($color) { $add_history->($run, $h); $run = 0; }
+        $run += $size;
+        $add_history->($run, $h);
+        return $count->($h);
+    };
+    my $res = 0;
+    for my $by_col (0, 1) {
+        for my $i (0 .. $size - 1) {
+            my ($rc, $run, @h) = (0, 0, (0) x 7);
+            for my $j (0 .. $size - 1) {
+                my $v = $by_col ? $mod->[$j][$i] : $mod->[$i][$j];
+                if ($v == $rc) {
+                    $run++;
+                    if ($run == 5) { $res += 3; } elsif ($run > 5) { $res++; }
+                } else {
+                    $add_history->($run, \@h);
+                    $res += $count->(\@h) * 40 if !$rc;
+                    $rc = $v;
+                    $run = 1;
+                }
+            }
+            $res += $terminate->($rc, $run, \@h) * 40;
+        }
+    }
+    for my $y (0 .. $size - 2) {
+        for my $x (0 .. $size - 2) {
+            my $c = $mod->[$y][$x];
+            $res += 3 if $c == $mod->[$y][$x + 1] && $c == $mod->[$y + 1][$x] && $c == $mod->[$y + 1][$x + 1];
+        }
+    }
+    my $dark = 0;
+    $dark += $_ for map { @$_ } @$mod;
+    my $total = $size * $size;
+    $res += (int((abs($dark * 20 - $total * 10) + $total - 1) / $total) - 1) * 10;
+    return $res;
+}
+
+# trả về (kích thước, ma trận [hàng][cột] gồm 0/1)
+sub qr_encode {
+    my ($text) = @_;
+    my @bytes = unpack('C*', $text);
+    my ($ver, $cap);
+    for ($ver = 1; $ver <= 40; $ver++) {
+        $cap = qr_data_codewords($ver) * 8;
+        last if 4 + ($ver <= 9 ? 8 : 16) + scalar(@bytes) * 8 <= $cap;
+    }
+    die "Dữ liệu quá dài cho mã QR\n" if $ver > 40;
+
+    my @bits;
+    my $put = sub {
+        my ($val, $len) = @_;
+        push @bits, ($val >> $_) & 1 for reverse 0 .. $len - 1;
+    };
+    $put->(4, 4);
+    $put->(scalar(@bytes), $ver <= 9 ? 8 : 16);
+    $put->($_, 8) for @bytes;
+    my $room = $cap - scalar(@bits);
+    $put->(0, $room < 4 ? $room : 4);
+    $put->(0, (8 - scalar(@bits) % 8) % 8);
+    for (my $pad = 0xEC; @bits < $cap; $pad ^= 0xEC ^ 0x11) { $put->($pad, 8); }
+    my @data;
+    for (my $i = 0; $i < @bits; $i += 8) {
+        my $v = 0;
+        $v = ($v << 1) | $bits[$i + $_] for 0 .. 7;
+        push @data, $v;
+    }
+    my $cw = qr_interleave(\@data, $ver);
+
+    my $size = $ver * 4 + 17;
+    my (@mod, @fn);
+    for (1 .. $size) { push @mod, [(0) x $size]; push @fn, [(0) x $size]; }
+    my $set_fn = sub {
+        my ($x, $y, $dark) = @_;
+        $mod[$y][$x] = $dark ? 1 : 0;
+        $fn[$y][$x] = 1;
+    };
+
+    for my $t (0 .. $size - 1) { $set_fn->(6, $t, $t % 2 == 0); $set_fn->($t, 6, $t % 2 == 0); }
+    my $finder = sub {
+        my ($cx, $cy) = @_;
+        for my $dy (-4 .. 4) {
+            for my $dx (-4 .. 4) {
+                my $d = abs($dx) > abs($dy) ? abs($dx) : abs($dy);
+                my ($xx, $yy) = ($cx + $dx, $cy + $dy);
+                $set_fn->($xx, $yy, $d != 2 && $d != 4) if $xx >= 0 && $xx < $size && $yy >= 0 && $yy < $size;
+            }
+        }
+    };
+    $finder->(3, 3); $finder->($size - 4, 3); $finder->(3, $size - 4);
+    my @ap = qr_align_positions($ver, $size);
+    my $na = scalar(@ap);
+    for my $ia (0 .. $na - 1) {
+        for my $ib (0 .. $na - 1) {
+            next if ($ia == 0 && $ib == 0) || ($ia == 0 && $ib == $na - 1) || ($ia == $na - 1 && $ib == 0);
+            for my $dy (-2 .. 2) {
+                for my $dx (-2 .. 2) {
+                    my $d = abs($dx) > abs($dy) ? abs($dx) : abs($dy);
+                    $set_fn->($ap[$ia] + $dx, $ap[$ib] + $dy, $d != 1);
+                }
+            }
+        }
+    }
+    my $format_bits = sub {
+        my ($mask) = @_;
+        my $rem = $mask;                    # mức M có mã 0, nên dữ liệu định dạng chỉ gồm số mặt nạ
+        $rem = ($rem << 1) ^ (($rem >> 9) * 0x537) for 1 .. 10;
+        my $bs = (($mask << 10) | $rem) ^ 0x5412;
+        my $bit = sub { ($bs >> $_[0]) & 1 };
+        $set_fn->(8, $_, $bit->($_)) for 0 .. 5;
+        $set_fn->(8, 7, $bit->(6)); $set_fn->(8, 8, $bit->(7)); $set_fn->(7, 8, $bit->(8));
+        $set_fn->(14 - $_, 8, $bit->($_)) for 9 .. 14;
+        $set_fn->($size - 1 - $_, 8, $bit->($_)) for 0 .. 7;
+        $set_fn->(8, $size - 15 + $_, $bit->($_)) for 8 .. 14;
+        $set_fn->(8, $size - 8, 1);
+    };
+    $format_bits->(0);
+    if ($ver >= 7) {
+        my $rem = $ver;
+        $rem = ($rem << 1) ^ (($rem >> 11) * 0x1F25) for 1 .. 12;
+        my $vb = ($ver << 12) | $rem;
+        for my $m (0 .. 17) {
+            my $col = ($vb >> $m) & 1;
+            my ($pa, $pb) = ($size - 11 + $m % 3, int($m / 3));
+            $set_fn->($pa, $pb, $col);
+            $set_fn->($pb, $pa, $col);
+        }
+    }
+
+    # đặt codeword theo đường zigzag
+    my $bi = 0;
+    my $total_bits = scalar(@$cw) * 8;
+    for (my $right = $size - 1; $right >= 1; $right -= 2) {
+        $right = 5 if $right == 6;
+        for my $vert (0 .. $size - 1) {
+            for my $jj (0, 1) {
+                my $x = $right - $jj;
+                my $upward = (($right + 1) & 2) == 0;
+                my $y = $upward ? $size - 1 - $vert : $vert;
+                if (!$fn[$y][$x] && $bi < $total_bits) {
+                    $mod[$y][$x] = ($cw->[$bi >> 3] >> (7 - ($bi & 7))) & 1;
+                    $bi++;
+                }
+            }
+        }
+    }
+
+    my $apply_mask = sub {
+        my ($mask) = @_;
+        for my $y (0 .. $size - 1) {
+            for my $x (0 .. $size - 1) {
+                next if $fn[$y][$x];
+                my $inv;
+                if    ($mask == 0) { $inv = ($x + $y) % 2 == 0; }
+                elsif ($mask == 1) { $inv = $y % 2 == 0; }
+                elsif ($mask == 2) { $inv = $x % 3 == 0; }
+                elsif ($mask == 3) { $inv = ($x + $y) % 3 == 0; }
+                elsif ($mask == 4) { $inv = (int($x / 3) + int($y / 2)) % 2 == 0; }
+                elsif ($mask == 5) { $inv = $x * $y % 2 + $x * $y % 3 == 0; }
+                elsif ($mask == 6) { $inv = ($x * $y % 2 + $x * $y % 3) % 2 == 0; }
+                else               { $inv = (($x + $y) % 2 + $x * $y % 3) % 2 == 0; }
+                $mod[$y][$x] ^= 1 if $inv;
+            }
+        }
+    };
+    my ($best, $min_pen) = (0, undef);
+    for my $mk (0 .. 7) {
+        $apply_mask->($mk);
+        $format_bits->($mk);
+        my $p = qr_penalty(\@mod, $size);
+        ($best, $min_pen) = ($mk, $p) if !defined($min_pen) || $p < $min_pen;
+        $apply_mask->($mk);
+    }
+    $apply_mask->($best);
+    $format_bits->($best);
+    return ($size, \@mod);
+}
+
+# Vẽ bằng ký tự nửa khối (mỗi ký tự = 2 ô theo chiều dọc), chữ đen nền trắng cố định để quét được cả khi terminal nền tối.
+# Trả về (mảng dòng, số cột, số dòng).
+sub qr_render {
+    my ($size, $mod, $c256) = @_;
+    my ($bx, $by) = (4, 2);         # vùng yên tĩnh: 4 ô hai bên, 2 ô trên và dưới (tiết kiệm số dòng)
+    my $cols = $size + 2 * $bx;
+    my $rows = int(($size + 2 * $by + 1) / 2);
+    my $dark = sub {
+        my ($x, $y) = @_;
+        return ($x >= 0 && $y >= 0 && $x < $size && $y < $size && $mod->[$y][$x]) ? 1 : 0;
+    };
+    my ($on, $off) = $c256 ? ("\e[38;5;16;48;5;231m", "\e[0m") : ("\e[30;107m", "\e[0m");
+    my @ch = (' ', "\xE2\x96\x84", "\xE2\x96\x80", "\xE2\x96\x88");   # sáng/sáng, chỉ ô dưới tối, chỉ ô trên tối, cả hai tối
+    my @lines;
+    for my $r (0 .. $rows - 1) {
+        my ($ty, $by2) = (2 * $r - $by, 2 * $r + 1 - $by);
+        push @lines, $on . join('', map { $ch[$dark->($_ - $bx, $ty) * 2 + $dark->($_ - $bx, $by2)] } 0 .. $cols - 1) . $off . "\n";
+    }
+    return (\@lines, $cols, $rows);
+}
+
+if ($mode eq 'qrtext') {
+    die "Thiếu --url\n" unless defined $o{url} && length $o{url};
+    my ($size, $mod) = qr_encode($o{url});
+    my ($lines, $w, $h) = qr_render($size, $mod, ((($ENV{TERM} // '') =~ /256color/) || defined $ENV{COLORTERM}) ? 1 : 0);
+    if ($o{cols} && $o{cols} < $w) {
+        print "Terminal quá hẹp để hiện mã QR (cần ít nhất $w cột, đang có $o{cols}). Phóng to cửa sổ rồi chạy lại, hoặc quét từ trang QR.\n";
+        exit 0;
+    }
+    print @$lines;
+    print "(Mã QR cao $h dòng, cửa sổ đang có $o{rows} dòng: phóng to cửa sổ nếu mã bị cắt.)\n" if $o{rows} && $o{rows} < $h + 4;
+    exit 0;
 }
 
 # ---------------------------------------------------------------- trang QR
@@ -2928,6 +3253,22 @@ upload_report() {
     return 0
 }
 
+# In mã QR của link ngay trên terminal để quét bằng điện thoại; bỏ qua nếu đầu ra không phải terminal
+show_qr_terminal() {
+    local size rows cols
+    [ -t 1 ] || return 0
+    case "${TERM:-dumb}" in dumb) return 0 ;; esac
+    # kích thước thật của cửa sổ (tput trong $(...) chỉ trả về mặc định 80x24); không đọc được thì 0 = không kiểm tra
+    size=$(stty size </dev/tty 2>/dev/null)
+    rows=${size%% *}; cols=${size##* }
+    case "$rows" in ''|*[!0-9]*) rows=0 ;; esac
+    case "$cols" in ''|*[!0-9]*) cols=0 ;; esac
+    say ''
+    say 'Quét mã QR bằng điện thoại để mở report:'
+    /usr/bin/perl "$WORK/scan.pl" qrtext --url "$1" --cols "$cols" --rows "$rows" || warn "Không in được mã QR."
+    say ''
+}
+
 open_files() {
     local f
     for f in "$@"; do
@@ -3015,6 +3356,7 @@ if [ "$UPLOAD" -eq 1 ]; then
             QR_FILE=""
             warn "Không tạo được trang QR."
         fi
+        show_qr_terminal "$UPLOADED_URL"
     else
         warn "Không upload được report."
     fi

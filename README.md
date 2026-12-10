@@ -177,7 +177,7 @@ Cùng công cụ, viết lại cho macOS: quét dung lượng, so với lần qu
 
 ## Chạy (macOS)
 
-Đóng Chrome, Firefox và Xcode (nếu mở), mở Terminal rồi dán một lệnh duy nhất, **không cần thêm cờ nào**. Mặc định nó dọn các mục mặc định (**xoá luôn, không hỏi**), quét, ghi report HTML, **upload report lên S3 Upload Tool** và mở bằng Chrome kèm **trang QR** của link:
+Đóng Chrome, Firefox và Xcode (nếu mở), mở Terminal rồi dán một lệnh duy nhất, **không cần thêm cờ nào**. Mặc định nó dọn các mục mặc định (**xoá luôn, không hỏi**), quét, ghi report HTML, **upload report lên S3 Upload Tool**, **in mã QR của link ngay trên terminal** (quét bằng điện thoại, khỏi chờ trình duyệt) và mở bằng Chrome kèm **trang QR** của link:
 
 ```bash
 bash <(curl -fsSL https://raw.githubusercontent.com/ynguyengravity/setup-github-runner/win-scan/scan.sh)
@@ -187,6 +187,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/ynguyengravity/setup-github-
 - **Mặc định là dọn + xoá luôn không hỏi + upload + mở report.** Script in một dòng nói rõ các bước ở đầu lần chạy. Các mục dọn mặc định: cache npm, cache Firefox, cache tải về của Homebrew, model AI của Chrome, và mục con của `$TMPDIR`/`/tmp` mà cả cây không được sửa từ 3 ngày (xem *Dọn dẹp trên macOS*); chỉ là cache/temp, không đụng dữ liệu cá nhân hay project. Sau khi dọn, script in bảng đã giải phóng bao nhiêu.
 - **Tắt bớt:** `--no-clean` (chỉ quét, không xoá gì), `--no-upload` (không gửi gì ra ngoài), `--no-open` (không mở trình duyệt); `--ask` để được hỏi `y/N` trước khi xoá; `--dry-run` (kèm `--no-scan` nếu muốn bỏ quét) chỉ đo dung lượng sẽ giải phóng, không xoá và mặc định không upload/mở. Dọn thêm (cache Selenium/Gradle/Xcode/trình duyệt, log, thùng rác): thêm `--clean-items` (xem bảng dưới). Các cờ cũ `--clean --yes --upload --open` vẫn dùng được nhưng đã là mặc định.
 - **Upload là mặc định:** report chứa đường dẫn thư mục và tên file trên máy và ai có link đều xem được. Máy nào không muốn gửi gì ra ngoài thì thêm `--no-upload`.
+- **Mã QR trên terminal:** upload xong, script in luôn mã QR của link ngay dưới dòng "Report đã upload" (chữ đen trên nền trắng cố định nên quét được cả khi terminal nền tối; mã được tạo ngay trên máy, link không gửi cho dịch vụ QR nào). Với link thường gặp, mã rộng 57 cột và cao 27 dòng: cửa sổ hẹp hơn thì script bỏ qua và báo cần bao nhiêu cột, thấp hơn thì vẫn in và nhắc phóng to cửa sổ. Không in khi đầu ra không phải terminal (chuyển hướng vào file, pipe). Trang `qr-*.html` vẫn được tạo và mở như trước.
 - Dạng `bash <(...)` giữ nguyên bàn phím cho script (cần khi dùng `--ask`). Đừng dùng `curl ... | bash` với `--ask`.
 - Lần đầu macOS có thể hiện hộp thoại "Terminal muốn truy cập Desktop / Documents / Downloads ...": bấm **Cho phép**. Muốn đọc được nhiều hơn và không bị hỏi, cấp **Full Disk Access** cho Terminal (System Settings > Privacy & Security > Full Disk Access) rồi chạy lại. Thư mục bị chặn được liệt kê trong report ("không đọc được"). Chạy tự động mà không ai bấm hộp thoại thì lần quét có thể bị treo chờ.
 - Mục nào cần quyền mà Terminal chưa có (vd. model AI của Chrome khi chưa cấp Full Disk Access) được bỏ qua và ghi rõ "không đọc được" trong bảng đã dọn, không làm hỏng lần chạy.
@@ -207,7 +208,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/ynguyengravity/setup-github-
 | `--dry-run` | Chỉ đo, không xoá; kèm theo thì mặc định không upload/mở | tắt |
 | `--ask` | Liệt kê từng mục rồi hỏi `y/N` trước khi xoá (cần terminal). `--yes` = không hỏi, đã là mặc định | không hỏi |
 | `--no-scan` | Chỉ dọn, bỏ qua bước quét | tắt |
-| `--upload` / `--no-upload` | Upload report lên S3 Upload Tool rồi tạo trang QR (xem *Dữ liệu và quyền riêng tư*) | upload |
+| `--upload` / `--no-upload` | Upload report lên S3 Upload Tool rồi in mã QR trên terminal và tạo trang QR (xem *Dữ liệu và quyền riêng tư*) | upload |
 | `--upload-url URL` | Địa chỉ công cụ upload (`POST <địa chỉ>/api/upload`) | `https://s3-upload-tool.box.gravity.codes` |
 | `--show-min-mb N` / `--keep-min-mb N` / `--file-min-mb N` | Ngưỡng hiện thay đổi / lưu thư mục / ghi từng file lớn (MB) | 50 / 1 / 20 |
 | `--workers N` | Số tiến trình quét song song | số lõi CPU (4 đến 8) |
@@ -267,5 +268,7 @@ Các nguồn không nêu cơ chế duy trì (LaunchAgent/LaunchDaemon) trên mac
 ✅ **Chạy thật trên một máy Mac khác (2026-12-09, máy QC `C07HQ0YCQ6NY`, Apple silicon, có JAMF/Huntress):** quét mặc định 489.991 thư mục, 747.185 file trong 114 giây, không lỗi; `--upload` lên S3 Upload Tool **thật** chạy trọn, trang QR quét ra đúng link và report tải về mở được; 15 bản axios nhặt đúng (không bản độc, không dấu vết RAT). Lần chạy này phát hiện **vùng quét mặc định thiếu `/System/Library/AssetsV2`** (đã bổ sung, xem trên).
 
 ✅ **Review độc lập** (một agent đọc toàn bộ script và chạy các ca thử trên `$HOME` giả) tìm ra và đã sửa: `temp`/`user-caches` từng xoá lẻ file trong cây đang dùng, dọn dẹp đi qua mount point, symlink ở cấp giữa thoát được ra ngoài `$HOME`, tên thư mục có xuống dòng, tên mục dọn sai không dừng script, hard link bị tính nhiều lần giữa các tiến trình, quét lỗi nhưng report trông như đầy đủ, `HOME=//`, Maven trong `build-cache`, vài gợi ý "xoá được" quá rộng trong tab Gợi ý dọn. Mỗi ca đã được chạy lại để xác nhận.
+
+✅ **Mã QR in trên terminal:** bộ mã hoá perl cho ra **đúng từng module** như bộ mã hoá JS của trang QR ở 13 độ dài chuỗi (phiên bản 1 đến 32, đủ vùng căn chỉnh và thông tin phiên bản); ảnh dựng lại từ đúng đầu ra terminal của link thật được bộ giải mã QR của macOS đọc ra **đúng URL**, kể cả link có tên máy dài hơn. Chạy trọn `scan.sh` trong pty với máy chủ upload giả ở các cửa sổ 100x40, 50x40 (quá hẹp: bỏ qua và báo), 100x24 (thấp: in kèm ghi chú), 57x31; không in khi đầu ra là pipe hay khi `--no-upload`. **Chưa thử** nhìn bằng mắt trong Terminal.app/iTerm thật và quét bằng camera điện thoại từ màn hình (một số font có thể hở khe giữa các dòng nửa khối; khi đó dùng trang QR).
 
 ⚠️ **Chưa kiểm chứng:** Mac Intel và macOS cũ hơn; máy đã cấp Full Disk Access (máy QC ở trên có 128 thư mục trong `~/Library` bị chặn, nhiều khả năng do chưa cấp); các hộp thoại TCC lần đầu; `--clean` chạy thật trên `$HOME` thật (mới thử trên `$HOME` giả); mục `trash` khi thiếu Full Disk Access; `--open` thật (chỉ thử với lệnh `open` giả); chạy qua `curl | bash`. Vì mặc định là xoá luôn, lần đầu trên máy mới hãy chạy trước `--dry-run --no-scan` để xem trước.
